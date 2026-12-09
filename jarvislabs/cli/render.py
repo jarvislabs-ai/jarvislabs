@@ -219,6 +219,10 @@ def instance_detail(inst, currency: str = "USD") -> None:
     if inst.vpc_id:
         rows.append(("VPC", f"[cyan]{inst.vpc_id}[/cyan]"))
 
+    if inst.filesystems:
+        mounts = ", ".join(f"{f.fs_id} at /home/{escape(f.mount_dir or '')}" for f in inst.filesystems)
+        rows.append(("Filesystems", mounts))
+
     # VMs are SSH-only, skip the always-empty HTTP Ports row for them
     if inst.template != "vm":
         rows.append(("HTTP Ports", inst.http_ports or "—"))
