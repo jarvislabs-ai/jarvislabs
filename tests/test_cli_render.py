@@ -73,6 +73,7 @@ def _make_inst(**overrides):
         "url": None,
         "vs_url": None,
         "endpoints": None,
+        "filesystems": [],
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -393,3 +394,12 @@ def test_confirm_text_is_not_read_as_markup(monkeypatch):
     monkeypatch.setattr(render, "console", console)
     assert render.confirm("Delete deployment [/]?") is False
     assert "Delete deployment [/]?" in buf.getvalue()
+
+
+def test_instance_detail_lists_each_filesystem_with_its_folder():
+    inst = _make_inst(
+        template="vm",
+        filesystems=[SimpleNamespace(fs_id=7, mount_dir="data"), SimpleNamespace(fs_id=8, mount_dir="jl_fs")],
+    )
+
+    assert "7 at /home/data, 8 at /home/jl_fs" in _capture_detail(inst)
