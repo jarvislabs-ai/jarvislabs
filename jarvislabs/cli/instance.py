@@ -283,6 +283,8 @@ def instance_create(
         render.die("--spot is only supported for GPU container instances.")
     if vpc_id and not vm:
         render.die("--vpc-id requires --vm. Containers cannot join a VPC.")
+    if fs_id is not None and fs:
+        render.die("--fs-id cannot be used with --fs.")
     requested = parse_fs(fs, fs_id)
     if vm:
         filesystems = fill_folders(requested) if requested else None
@@ -456,8 +458,10 @@ def instance_resume(
     cli_options.apply_command_options(json_output=json_output, yes=yes)
     if (vcpus is None) != (ram is None):
         render.die("CPU VM sizing requires both --vcpus and --ram.")
-    requested = parse_fs(fs, fs_id)
     remove_fs = remove_fs or []
+    if fs_id is not None and (fs or remove_fs or no_fs):
+        render.die("--fs-id cannot be used with --fs, --remove-fs or --no-fs.")
+    requested = parse_fs(fs, fs_id)
     # Checks that need no instance run first. Folder rules wait: a container takes no folder but jl_fs.
     check_repeats(requested)
     if no_fs and len(requested) > VM_FS_MAX:
@@ -474,10 +478,12 @@ def instance_resume(
             inst = get_client().instances.get(machine_id)
         if inst.status != "Paused":
             render.die(f"Can only resume a Paused instance (current status: {inst.status})")
-        if inst.template == "vm":
-            filesystems, fs_id = merge_vm_fs(inst, requested, remove_fs, no_fs), None
+        if inst.template == "vm" and fs_id is None:
+            filesystems = merge_vm_fs(inst, requested, remove_fs, no_fs)
             fs_line = fs_change(inst.filesystems, filesystems)
         else:
+            # A container, or --fs-id on a VM, which keeps its meaning for existing scripts:
+            # only this filesystem, at /home/jl_fs.
             if remove_fs or no_fs:
                 render.die("--remove-fs and --no-fs are only for VMs. Use --fs to replace a container's filesystem.")
             fs_id = container_fs(requested)
