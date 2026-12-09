@@ -192,6 +192,41 @@ def test_fs_id_on_create_works_as_fs(monkeypatch, args, expected):
     assert {k: body.get(k) for k in expected} == expected
 
 
+@pytest.mark.parametrize(
+    "paused, expected",
+    [
+        (VM_7_8, {"fs_id": 9, "filesystems": None}),
+        (_paused("CPU", filesystems=[(7, "jl_fs")]), {"filesystems": [{"fs_id": 9, "mount_dir": "jl_fs"}]}),
+        (CONTAINER_7, {"fs_id": 9, "filesystems": None}),
+    ],
+    ids=["gpu_vm", "cpu_vm", "container"],
+)
+def test_fs_id_on_resume_replaces_the_filesystems(monkeypatch, paused, expected):
+    body, _ = _jl(monkeypatch, ["resume", "10", "--fs-id", "9"], paused)
+
+    assert {k: body.get(k) for k in expected} == expected
+
+
+def test_fs_id_on_a_vm_resume_shows_the_replace_in_the_prompt(monkeypatch):
+    line = _prompt(monkeypatch, ["resume", "10", "--fs-id", "8"], _paused(filesystems=[(7, "jl_fs")]))
+
+    assert "fs: 8 /home/jl_fs (added), 7 /home/jl_fs (removed)?" in line
+
+
+@pytest.mark.parametrize("flags", [["--fs", "9"], ["--remove-fs", "7"], ["--no-fs"]], ids=["fs", "remove_fs", "no_fs"])
+def test_fs_id_with_another_filesystem_flag_is_refused_on_resume(monkeypatch, flags):
+    out = _refused(monkeypatch, ["resume", "10", "--fs-id", "8", *flags], paused=None)
+
+    assert "--fs-id cannot be used with --fs, --remove-fs or --no-fs." in out
+
+
+@pytest.mark.parametrize("vm", [["--vm"], []], ids=["vm", "container"])
+def test_fs_id_with_fs_is_refused_on_create(monkeypatch, vm):
+    out = _refused(monkeypatch, ["create", "--gpu", "L4", *vm, "--fs-id", "7", "--fs", "8"])
+
+    assert "--fs-id cannot be used with --fs." in out
+
+
 @pytest.mark.parametrize("command", ["create", "resume"])
 def test_fs_id_is_hidden_from_help(command):
     # Rich colours the help under CI, splitting "--fs" into styled pieces.
