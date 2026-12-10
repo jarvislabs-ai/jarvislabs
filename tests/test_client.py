@@ -1060,7 +1060,7 @@ class TestCreatePayload:
             ]
         }
 
-        with pytest.raises(ValidationError, match="No free L4 GPUs in IN2"):
+        with pytest.raises(ValidationError, match="No free spot L4 GPUs in IN2"):
             _validate_create_region(
                 mock_transport,
                 region="india-noida-01",

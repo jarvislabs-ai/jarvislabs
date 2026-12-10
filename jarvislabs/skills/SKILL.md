@@ -56,7 +56,7 @@ If the choice changes what the user pays and they did not say what they want, as
 - **GPU VM** (`jl create --gpu <type> --vm`). A full virtual machine that you reach over SSH only. It keeps its whole disk when you pause it.
 - **CPU VM** (`jl create --vm --cpu`). For work that needs no GPU. If you leave out `--vcpus` and `--ram`, you get the smallest plan. If you set one of them, set both.
 
-Some options work only with some kinds. For example, `--spot`, `--template` and `--http-ports` work only on GPU containers, and CPU VMs cannot attach filesystems. The CLI rejects a wrong combination with a clear message.
+Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers, and CPU VMs cannot attach filesystems. `--spot` works on GPU containers, GPU VMs, and CPU VMs (not InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
 
 ### Before you create one
 
@@ -89,7 +89,7 @@ Use `jl pause <id>`, `jl resume <id>` and `jl destroy <id>`.
 - You can make the disk bigger on resume (`--storage`), but not smaller.
 - To resize a CPU VM, pass both `--vcpus` and `--ram`.
 
-**Spot instances are cheaper but can be taken back.** When an on-demand user needs the GPU, JarvisLabs pauses your spot instance. Your files are kept. A resume is on-demand unless you pass `--spot` again.
+**Spot instances are cheaper but can be taken back.** When an on-demand user needs capacity, JarvisLabs pauses your spot instance (with 60 seconds' email notice for Spot VMs). Your persistent disks and files are kept; ephemeral local NVMe SSD is wiped. For containers, a resume is on-demand unless you pass `--spot` again; for VMs, Spot VMs always resume as Spot and On-Demand VMs always resume as On-Demand.
 
 ### Running commands, SSH and web services
 

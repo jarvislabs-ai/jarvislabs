@@ -30,6 +30,11 @@ _ACCESS_PANEL = "Remote Access"
 
 
 def _require_running_for_ssh(machine_id: int, status: str) -> None:
+    if status == "Preempting":
+        render.warning(
+            f"Instance {machine_id} is preempting — SSH will disconnect when pause begins."
+        )
+        return
     if status != "Running":
         if status == "Paused":
             render.die(f"Instance {machine_id} is paused. Resume it first: jl resume {machine_id}")
@@ -165,7 +170,10 @@ def instance_create(
     script_id: Annotated[str | None, typer.Option("--script-id", help="Startup script ID to run on launch.")] = None,
     script_args: Annotated[str, typer.Option("--script-args", help="Arguments passed to startup script.")] = "",
     fs_id: Annotated[int | None, typer.Option("--fs-id", help="Filesystem ID to attach.")] = None,
-    spot: Annotated[bool, typer.Option("--spot", help="Create a spot GPU container instance.")] = False,
+    spot: Annotated[
+        bool,
+        typer.Option("--spot", help="Create a preemptible spot instance (GPU container, GPU VM, or CPU VM)."),
+    ] = False,
     vpc_id: Annotated[
         str | None,
         typer.Option("--vpc-id", help="VPC to place the VM in. Defaults to the region's default VPC."),
@@ -173,7 +181,7 @@ def instance_create(
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
-    """Create a new GPU instance (container or VM)."""
+    """Create a new GPU or CPU instance (container or VM)."""
     cli_options.apply_command_options(json_output=json_output, yes=yes)
 
     if cpu:
@@ -195,14 +203,10 @@ def instance_create(
             render.die("Startup scripts are not supported with CPU VMs.")
         if fs_id is not None:
             render.die("--fs-id is not supported with CPU VMs.")
-        if spot:
-            render.die("--spot is not supported with CPU VMs.")
 
     template = resolve_vm_template(vm, template, http_ports)
     if not cpu and gpu is None:
         render.die("GPU type is required. Use --gpu <type>, or use --vm --cpu for a CPU VM.")
-    if spot and vm:
-        render.die("--spot is only supported for GPU container instances.")
     if vpc_id and not vm:
         render.die("--vpc-id requires --vm. Containers cannot join a VPC.")
 
@@ -214,11 +218,10 @@ def instance_create(
             with render.spinner("Resolving VPC..."):
                 region = client.vpcs.get(vpc_id).region
         with render.spinner("Resolving CPU VM plan..."):
-            vcpus, ram, resolved_cpu_region = client.instances.resolve_cpu_vm_plan(
-                vcpus=vcpus,
-                ram=ram,
-                region=region,
-            )
+            plan_kwargs = {"vcpus": vcpus, "ram": ram, "region": region}
+            if spot:
+                plan_kwargs["is_spot"] = True
+            vcpus, ram, resolved_cpu_region = client.instances.resolve_cpu_vm_plan(**plan_kwargs)
         region = resolved_cpu_region
 
     if cpu:
@@ -228,6 +231,8 @@ def instance_create(
             f"name={name!r}",
             f"region={render.region_label(resolved_cpu_region)}",
         ]
+        if spot:
+            details.append("spot=true")
     else:
         details = [f"gpu={num_gpus}x {gpu}", f"template={template}", f"storage={storage}GB", f"name={name!r}"]
         if spot:
@@ -245,6 +250,11 @@ def instance_create(
     if vpc_id:
         details.append(f"vpc={vpc_id}")
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
+    if spot and (vm or cpu):
+        nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
+        render.warning(
+            f"Spot VMs can be preempted with 60s email notice{nvme_note} and always resume as Spot."
+        )
     prompt = f"Create {noun} ({', '.join(details)})?"
     if not render.confirm(prompt, skip=state.yes):
         raise typer.Exit()
@@ -274,7 +284,8 @@ def instance_create(
         render.print_json(inst)
         return
 
-    render.success(f"{'VM' if noun == 'VM' else 'Instance'} {inst.machine_id} is Running.")
+    label = "Instance" if noun == "instance" else noun
+    render.success(f"{label} {inst.machine_id} is Running.")
     render.instance_detail(inst, client.account.currency())
 
 
@@ -346,7 +357,16 @@ def instance_resume(
         str | None, typer.Option("--script-args", help="Arguments passed to startup script.")
     ] = None,
     fs_id: Annotated[int | None, typer.Option("--fs-id", help="Filesystem ID to attach.")] = None,
-    spot: Annotated[bool, typer.Option("--spot", help="Resume as a spot GPU container instance.")] = False,
+    spot: Annotated[
+        bool,
+        typer.Option(
+            "--spot",
+            help=(
+                "Resume a container as spot (containers default to on-demand). "
+                "VMs cannot switch tiers and always resume in their original Spot/On-Demand tier."
+            ),
+        ),
+    ] = False,
     vpc_id: Annotated[
         str | None,
         typer.Option("--vpc-id", help="Move the VM into this VPC on resume. Omit to keep its current VPC."),
@@ -400,7 +420,7 @@ def instance_resume(
             script_id=script_id,
             script_args=script_args,
             fs_id=fs_id,
-            is_spot=spot,
+            is_spot=spot if option_was_explicit("spot") else None,
             vpc_id=vpc_id,
         )
 
