@@ -289,7 +289,7 @@ def test_gpu_table_vm_only():
     output = _capture_gpu_table(gpus)
     assert "GPU VMs" in output
     assert "GPU Containers" not in output
-    assert "Spot" not in output
+    assert "Spot" in output
 
 
 def test_gpu_table_null_appears_in_both():

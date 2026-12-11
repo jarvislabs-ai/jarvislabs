@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from contextlib import nullcontext
+from datetime import datetime, timezone
 from typing import Any, NoReturn
 
 import questionary
@@ -126,6 +127,35 @@ def _print_detail_table(rows: list[tuple[str, str]], *, spaced: bool = False) ->
     stdout_console.print(table)
 
 
+def _preemption_seconds_left(deadline: str | None) -> int | None:
+    if not deadline:
+        return None
+    normalized = deadline[:-1] + "+00:00" if deadline.endswith("Z") else deadline
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0, int((dt - datetime.now(timezone.utc)).total_seconds() + 0.999))
+
+
+def _format_preemption_deadline(deadline: str) -> str:
+    secs = _preemption_seconds_left(deadline)
+    if secs is None:
+        return deadline
+    prefix = f"in {secs}s" if secs > 0 else "imminent"
+    return f"{prefix} ({deadline})"
+
+
+def _status_text(inst) -> str:
+    if inst.status == "Preempting":
+        secs = _preemption_seconds_left(getattr(inst, "preemption_deadline", None))
+        if secs is not None:
+            return f"Preempting ({secs}s)" if secs > 0 else "Preempting (<1s)"
+    return inst.status
+
+
 def instances_table(instances: list, currency: str = "USD") -> None:
     if not instances:
         info("No instances found.")
@@ -149,7 +179,7 @@ def instances_table(instances: list, currency: str = "USD") -> None:
         table.add_row(
             str(inst.machine_id),
             inst.name or "—",
-            f"[{status_style}]{inst.status}[/{status_style}]",
+            f"[{status_style}]{_status_text(inst)}[/{status_style}]",
             resource_label(inst),
             instance_type(inst),
             f"{inst.storage_gb}GB" if inst.storage_gb else "—",
@@ -198,7 +228,12 @@ def instance_detail(inst, currency: str = "USD") -> None:
     rows = [
         ("ID", f"[cyan]{inst.machine_id}[/cyan]"),
         ("Name", f"[bold]{inst.name or '—'}[/bold]"),
-        ("Status", f"[{status_style}]{inst.status}[/{status_style}]"),
+        ("Status", f"[{status_style}]{_status_text(inst)}[/{status_style}]"),
+        *(
+            [("Preempts At", f"[bold red]{_format_preemption_deadline(inst.preemption_deadline)}[/bold red]")]
+            if inst.status == "Preempting" and getattr(inst, "preemption_deadline", None)
+            else []
+        ),
         ("Resource", f"[bold]{resource_label(inst)}[/bold]"),
         ("Type", instance_type(inst)),
         ("Template", inst.template),
@@ -225,6 +260,11 @@ def instance_detail(inst, currency: str = "USD") -> None:
 
     rows.extend(_service_url_rows(inst))
     _print_detail_table(rows)
+    if inst.status == "Preempting":
+        warning(
+            "Spot VM is preempting — flush checkpoints off ephemeral local NVMe SSD now. "
+            "Persistent root/data disks, shared filesystems, VPC IP, and Reserved IP are preserved."
+        )
 
 
 def ssh_keys_table(keys: list) -> None:
@@ -740,7 +780,7 @@ def gpu_table(gpus: list, currency: str = "USD", *, show_legend: bool = True) ->
     if container_gpus:
         _gpu_subtable(container_gpus, sym, title="GPU Containers", show_spot=True)
     if vm_gpus:
-        _gpu_subtable(vm_gpus, sym, title="GPU VMs", show_spot=False)
+        _gpu_subtable(vm_gpus, sym, title="GPU VMs", show_spot=True)
     if show_legend:
         availability_legend()
 
@@ -811,15 +851,15 @@ def _on_demand_available(gpu) -> bool:
 
 
 def display_spot_price(gpu) -> float | None:
-    """Return a spot price only for GPU container rows."""
-    if getattr(gpu, "workload_type", None) == "vm":
-        return None
+    """Return the spot hourly price when configured for this GPU offering."""
     return getattr(gpu, "spot_price", None)
 
 
 def availability_legend() -> None:
     """Print the shared available/unavailable marker legend."""
-    stdout_console.print("[green]●[/green] available  [dim]○ unavailable[/dim]")
+    stdout_console.print(
+        "[green]●[/green] available  [dim]○ unavailable[/dim]  [dim](Spot: green = free, dim = full)[/dim]"
+    )
 
 
 def cpu_vm_table(cpu_meta: dict, currency: str = "USD", *, show_legend: bool = True) -> None:
@@ -831,16 +871,24 @@ def cpu_vm_table(cpu_meta: dict, currency: str = "USD", *, show_legend: bool = T
 
     sym = currency_symbol(currency)
     rows = []
+    has_spot = False
     for combo in combinations:
         region_availability = combo.get("regions") or {}
-        for region, available in region_availability.items():
+        spot_region_availability = combo.get("spot_regions") or {}
+        spot_price = combo.get("spot_price")
+        if spot_price is not None:
+            has_spot = True
+        all_regions = dict.fromkeys([*region_availability.keys(), *spot_region_availability.keys()])
+        for region in all_regions:
             rows.append(
                 (
                     int(combo.get("vcpus") or 0),
                     int(combo.get("ram_gb") or 0),
                     region,
-                    bool(available),
+                    bool(region_availability.get(region, False)),
                     combo.get("price_per_hour", combo.get("price")),
+                    spot_price,
+                    bool(spot_region_availability.get(region, False)),
                 )
             )
 
@@ -855,20 +903,31 @@ def cpu_vm_table(cpu_meta: dict, currency: str = "USD", *, show_legend: bool = T
     table.add_column("RAM", justify="right")
     table.add_column("Region", no_wrap=True)
     table.add_column(f"{sym}/hr", justify="right")
+    if has_spot:
+        table.add_column("Spot", justify="right")
 
-    for vcpus, ram_gb, region, available, price in rows:
+    for vcpus, ram_gb, region, available, price, spot_price, spot_avail in rows:
         marker = "[green]●[/green]" if available else "[dim]○[/dim]"
         price_cell = f"{sym}{float(price):.2f}" if price is not None else "—"
-        if available:
-            table.add_row(marker, str(vcpus), f"{ram_gb}GB", region_label(region), f"[green]{price_cell}[/green]")
+        if spot_price is not None:
+            spot_color = "green" if spot_avail else "dim"
+            spot_cell = f"[{spot_color}]{sym}{float(spot_price):.2f}[/{spot_color}]"
         else:
-            table.add_row(
+            spot_cell = "[dim]—[/dim]"
+        row_cells = (
+            [marker, str(vcpus), f"{ram_gb}GB", region_label(region), f"[green]{price_cell}[/green]"]
+            if available
+            else [
                 marker,
                 f"[dim]{vcpus}[/dim]",
                 f"[dim]{ram_gb}GB[/dim]",
                 f"[dim]{region_label(region)}[/dim]",
                 f"[dim]{price_cell}[/dim]",
-            )
+            ]
+        )
+        if has_spot:
+            row_cells.append(spot_cell)
+        table.add_row(*row_cells)
 
     stdout_console.print(table)
     if show_legend:
@@ -882,13 +941,14 @@ def jsonable_cpu_meta(cpu_meta: dict) -> dict:
     combinations = []
     for combo in sanitized.get("combinations", []):
         item = dict(combo)
-        regions = item.get("regions")
-        if isinstance(regions, dict):
-            item["regions"] = {
-                REGION_DISPLAY_CODES[region]: available
-                for region, available in regions.items()
-                if region in REGION_DISPLAY_CODES
-            }
+        for key in ("regions", "spot_regions"):
+            mapping = item.get(key)
+            if isinstance(mapping, dict):
+                item[key] = {
+                    REGION_DISPLAY_CODES[region]: available
+                    for region, available in mapping.items()
+                    if region in REGION_DISPLAY_CODES
+                }
         combinations.append(item)
     if combinations:
         sanitized["combinations"] = combinations
@@ -993,6 +1053,7 @@ def _status_style(status: str) -> str:
         "Creating": "blue",
         "Resuming": "blue",
         "Pausing": "yellow",
+        "Preempting": "bold red",
         "Destroying": "red",
     }.get(status, "white")
 
