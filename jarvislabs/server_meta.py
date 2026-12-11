@@ -168,9 +168,7 @@ def choose_cpu_vm_plan(
     if vcpus is None and ram is None:
         available = [combo for combo in combinations if cpu_combo_available(combo, is_spot=is_spot)]
         if not available:
-            raise ValidationError(
-                f"No {tier_label} plans available right now. Run jl resources to check availability."
-            )
+            raise ValidationError(f"No {tier_label} plans available right now. Run jl resources to check availability.")
         available.sort(key=lambda combo: (int(combo.get("vcpus") or 0), int(combo.get("ram_gb") or 0)))
         combo = available[0]
     else:

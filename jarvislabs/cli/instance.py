@@ -31,9 +31,7 @@ _ACCESS_PANEL = "Remote Access"
 
 def _require_running_for_ssh(machine_id: int, status: str) -> None:
     if status == "Preempting":
-        render.warning(
-            f"Instance {machine_id} is preempting — SSH will disconnect when pause begins."
-        )
+        render.warning(f"Instance {machine_id} is preempting — SSH will disconnect when pause begins.")
         return
     if status != "Running":
         if status == "Paused":
@@ -252,9 +250,7 @@ def instance_create(
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
     if spot and (vm or cpu):
         nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
-        render.warning(
-            f"Spot VMs can be preempted with 60s email notice{nvme_note} and always resume as Spot."
-        )
+        render.warning(f"Spot VMs can be preempted with 60s email notice{nvme_note} and always resume as Spot.")
     prompt = f"Create {noun} ({', '.join(details)})?"
     if not render.confirm(prompt, skip=state.yes):
         raise typer.Exit()

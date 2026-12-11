@@ -66,7 +66,11 @@ def test_sdk_create_spot_gpu_vm_sends_is_spot_true():
         patch("jarvislabs.instances._get_instance", return_value=MagicMock(machine_id=501, is_spot=True)),
     ):
         _make_instances(transport).create(
-            gpu_type="H100", num_gpus=1, template="vm", region="IN2", is_spot=True,
+            gpu_type="H100",
+            num_gpus=1,
+            template="vm",
+            region="IN2",
+            is_spot=True,
         )
 
     post_call = transport.request.call_args_list[-1]
@@ -86,7 +90,13 @@ def test_sdk_create_spot_cpu_vm_selects_spot_plan_and_sends_is_spot_true():
         patch("jarvislabs.instances._get_instance", return_value=MagicMock(machine_id=502, is_spot=True)),
     ):
         _make_instances(transport).create(
-            template="vm", cpu=True, vcpus=4, ram=16, storage=100, region="IN2", is_spot=True,
+            template="vm",
+            cpu=True,
+            vcpus=4,
+            ram=16,
+            storage=100,
+            region="IN2",
+            is_spot=True,
         )
 
     post_call = transport.request.call_args_list[-1]
@@ -97,8 +107,14 @@ def test_sdk_create_spot_cpu_vm_selects_spot_plan_and_sends_is_spot_true():
 
 def test_sdk_resume_spot_vm_preserves_spot_and_rejects_conversion():
     paused_spot_vm = Instance(
-        machine_id=600, template="vm", gpu_type="H100", num_gpus=1,
-        storage_gb=100, status="Paused", region="india-noida-01", is_spot=True,
+        machine_id=600,
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Paused",
+        region="india-noida-01",
+        is_spot=True,
     )
     transport = MagicMock()
     transport.request.side_effect = [
@@ -126,9 +142,17 @@ def test_sdk_resume_spot_vm_preserves_spot_and_rejects_conversion():
 
 def test_preempting_instance_keeps_ssh_connection_details_and_renders_cpu_spot(capsys):
     inst = Instance(
-        machine_id=702, name="spot-live", template="vm", gpu_type="H100", num_gpus=1,
-        storage_gb=100, status="Preempting", region="india-noida-01", is_spot=True,
-        public_ip="1.2.3.4", ssh_command="ssh ubuntu@1.2.3.4",
+        machine_id=702,
+        name="spot-live",
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Preempting",
+        region="india-noida-01",
+        is_spot=True,
+        public_ip="1.2.3.4",
+        ssh_command="ssh ubuntu@1.2.3.4",
         preemption_deadline="2026-12-11T12:01:00Z",
     )
     assert inst.ssh_command == "ssh ubuntu@1.2.3.4"
@@ -142,8 +166,14 @@ def test_preempting_instance_keeps_ssh_connection_details_and_renders_cpu_spot(c
 
 def test_cli_create_spot_gpu_and_cpu_vm_invokes_sdk():
     fake_inst = Instance(
-        machine_id=700, template="vm", gpu_type="H100", num_gpus=1,
-        storage_gb=100, status="Running", region="india-noida-01", is_spot=True,
+        machine_id=700,
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Running",
+        region="india-noida-01",
+        is_spot=True,
     )
     mock_client = MagicMock()
     mock_client.instances.create.return_value = fake_inst
@@ -163,8 +193,15 @@ def test_cli_create_spot_gpu_and_cpu_vm_invokes_sdk():
 
 def test_render_instance_detail_shows_preemption_deadline(capsys):
     inst = Instance(
-        machine_id=701, name="spot-worker", template="vm", gpu_type="H100", num_gpus=1,
-        storage_gb=100, status="Preempting", region="india-noida-01", is_spot=True,
+        machine_id=701,
+        name="spot-worker",
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Preempting",
+        region="india-noida-01",
+        is_spot=True,
         preemption_deadline="2026-12-11T12:01:00Z",
     )
     render.instance_detail(inst, "USD")
