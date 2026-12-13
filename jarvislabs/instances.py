@@ -330,6 +330,8 @@ class Instances:
 
     def pause(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)
+        if instance.status == "Preempting":
+            raise ValidationError(f"Instance {machine_id} is already preempting and pausing automatically.")
         base_url = region_base_url(instance.region or DEFAULT_REGION)
         endpoint = _lifecycle_endpoint(instance, "pause")
 
@@ -513,6 +515,14 @@ class Instances:
             raise ValidationError(f"CPU VMs require at least {DEFAULT_STORAGE_GB}GB storage.")
         if vcpus is not None and ram is not None:
             choose_cpu_vm_plan(self._t, vcpus=vcpus, ram=ram, region=instance.region, is_spot=is_spot)
+        elif is_spot and instance.cores and instance.ram:
+            choose_cpu_vm_plan(
+                self._t,
+                vcpus=instance.cores,
+                ram=instance.ram,
+                region=instance.region,
+                is_spot=True,
+            )
         self._require_ssh_key()
 
         payload: dict = {
@@ -545,6 +555,11 @@ class Instances:
 
     def destroy(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)
+        if instance.status == "Preempting":
+            raise ValidationError(
+                f"Instance {machine_id} is currently preempting and pausing. "
+                f"Wait until status is Paused, then run: jl destroy {machine_id}"
+            )
         base_url = region_base_url(instance.region or DEFAULT_REGION)
         endpoint = _lifecycle_endpoint(instance, "destroy")
 
@@ -612,8 +627,14 @@ def _poll_until_running(transport: Transport, machine_id: int, region: str) -> N
             time.sleep(POLL_INTERVAL_S)
             continue
 
-        if status.status == "Running":
+        if status.status in {"Running", "Preempting"}:
             return
+        if status.status == "Paused":
+            raise APIError(
+                0,
+                f"Instance {machine_id} transitioned to Paused before becoming Running "
+                f"(it may have been preempted). Check it with: jl get {machine_id}",
+            )
         if status.status == "Failed":
             code_hint = f" (code={status.code})" if status.code else ""
             raise APIError(0, f"Instance creation failed: {status.error or 'unknown error'}{code_hint}")

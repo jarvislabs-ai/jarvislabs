@@ -9,8 +9,8 @@ from typer.testing import CliRunner
 
 from jarvislabs.cli import render
 from jarvislabs.cli.app import app
-from jarvislabs.exceptions import ValidationError
-from jarvislabs.instances import Instances
+from jarvislabs.exceptions import APIError, ValidationError
+from jarvislabs.instances import Instances, _poll_until_running
 from jarvislabs.models import Instance
 from jarvislabs.ssh_keys import SSHKeys
 
@@ -209,3 +209,126 @@ def test_render_instance_detail_shows_preemption_deadline(capsys):
     assert "Preempting" in output
     assert "2026-12-11T12:01:00Z" in output
     assert "spot" in output
+
+
+def test_pause_and_destroy_reject_preempting_instance():
+    preempting = Instance(
+        machine_id=710,
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Preempting",
+        region="india-noida-01",
+        is_spot=True,
+    )
+    with (
+        patch("jarvislabs.instances._get_instance", return_value=preempting),
+        pytest.raises(ValidationError, match="already preempting"),
+    ):
+        _make_instances(MagicMock()).pause(710)
+
+    with (
+        patch("jarvislabs.instances._get_instance", return_value=preempting),
+        pytest.raises(ValidationError, match="currently preempting"),
+    ):
+        _make_instances(MagicMock()).destroy(710)
+
+
+def test_poll_until_running_handles_preempting_and_paused():
+    transport_preempting = MagicMock()
+    transport_preempting.request.return_value = {"status": "Preempting"}
+    _poll_until_running(transport_preempting, 711, "india-noida-01")
+
+    transport_paused = MagicMock()
+    transport_paused.request.return_value = {"status": "Paused"}
+    with pytest.raises(APIError, match="transitioned to Paused"):
+        _poll_until_running(transport_paused, 712, "india-noida-01")
+
+
+def test_sdk_resume_spot_cpu_vm_checks_spot_availability_without_resize():
+    paused_spot_cpu = Instance(
+        machine_id=720,
+        template="vm",
+        gpu_type="CPU",
+        cores=4,
+        ram=16,
+        storage_gb=100,
+        status="Paused",
+        region="india-noida-01",
+        is_spot=True,
+    )
+    unavailable_meta = {
+        "server_meta": [],
+        "cpu_meta": {
+            "combinations": [
+                {
+                    "vcpus": 4,
+                    "ram_gb": 16,
+                    "price": 0.1,
+                    "spot_price": 0.04,
+                    "available": True,
+                    "regions": {"india-noida-01": True},
+                    "spot_available": False,
+                    "spot_regions": {"india-noida-01": False},
+                }
+            ]
+        },
+    }
+    transport = MagicMock()
+    transport.request.return_value = unavailable_meta
+    with (
+        patch("jarvislabs.instances._get_instance", return_value=paused_spot_cpu),
+        pytest.raises(ValidationError, match="Spot CPU VM size 4 vCPU / 16GB RAM is not available"),
+    ):
+        _make_instances(transport).resume(720)
+
+
+def test_cli_resume_passes_is_spot_none_by_default_and_true_when_explicit():
+    fake_inst = Instance(
+        machine_id=730,
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Running",
+        region="india-noida-01",
+        is_spot=True,
+    )
+    mock_client = MagicMock()
+    mock_client.instances.resume.return_value = fake_inst
+    mock_client.account.currency.return_value = "USD"
+
+    with patch("jarvislabs.cli.instance.get_client", return_value=mock_client):
+        res_default = runner.invoke(app, ["resume", "730", "--yes"])
+        assert res_default.exit_code == 0, res_default.output
+        assert mock_client.instances.resume.call_args.kwargs["is_spot"] is None
+
+        res_explicit = runner.invoke(app, ["resume", "730", "--spot", "--yes"])
+        assert res_explicit.exit_code == 0, res_explicit.output
+        assert mock_client.instances.resume.call_args.kwargs["is_spot"] is True
+
+
+def test_cli_create_spot_vm_json_output_stays_valid_json():
+    import json
+
+    fake_inst = Instance(
+        machine_id=740,
+        template="vm",
+        gpu_type="H100",
+        num_gpus=1,
+        storage_gb=100,
+        status="Running",
+        region="india-noida-01",
+        is_spot=True,
+    )
+    mock_client = MagicMock()
+    mock_client.instances.create.return_value = fake_inst
+    mock_client.account.currency.return_value = "USD"
+
+    with patch("jarvislabs.cli.instance.get_client", return_value=mock_client):
+        res = runner.invoke(app, ["create", "--vm", "--gpu", "H100", "--spot", "--yes", "--json"])
+        assert res.exit_code == 0, res.output
+        parsed = json.loads(res.output)
+        assert parsed["machine_id"] == 740
+        assert parsed["is_spot"] is True

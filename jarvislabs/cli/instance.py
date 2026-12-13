@@ -248,7 +248,7 @@ def instance_create(
     if vpc_id:
         details.append(f"vpc={vpc_id}")
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
-    if spot and (vm or cpu):
+    if spot and (template == "vm" or cpu):
         nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
         render.warning(f"Spot VMs can be preempted with 60s email notice{nvme_note} and always resume as Spot.")
     prompt = f"Create {noun} ({', '.join(details)})?"

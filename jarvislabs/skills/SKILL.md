@@ -89,7 +89,7 @@ Use `jl pause <id>`, `jl resume <id>` and `jl destroy <id>`.
 - You can make the disk bigger on resume (`--storage`), but not smaller.
 - To resize a CPU VM, pass both `--vcpus` and `--ram`.
 
-**Spot instances are cheaper but can be taken back.** When an on-demand user needs capacity, JarvisLabs pauses your spot instance (with 60 seconds' email notice for Spot VMs). Your persistent disks and files are kept; ephemeral local NVMe SSD is wiped. For containers, a resume is on-demand unless you pass `--spot` again; for VMs, Spot VMs always resume as Spot and On-Demand VMs always resume as On-Demand.
+**Spot instances are cheaper but can be taken back.** When capacity is needed, JarvisLabs pauses your spot instance (with 60 seconds' email notice for Spot VMs). Your persistent disks and files are kept; ephemeral local NVMe SSD is wiped. For containers, a resume is on-demand unless you pass `--spot` again; for VMs, Spot VMs always resume as Spot and On-Demand VMs always resume as On-Demand.
 
 ### Running commands, SSH and web services
 
