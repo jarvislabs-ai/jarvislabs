@@ -129,6 +129,27 @@ What a pause keeps:
 
 **Private networks** (`jl vpc`) connect VMs to each other over private IP addresses. They are for VMs only. Attach a VM with `--vpc-id` on create or resume.
 
+**InfiniBand clusters** (`jl ib-cluster`) group whole-node GPU VMs (e.g. 8x H200 or 8x H100) on one InfiniBand fabric and one VPC for multi-node training.
+
+```bash
+jl ib-cluster fabrics --json                                          # free whole nodes per fabric
+jl ib-cluster create train1 --region IN2 --fabric fabric-1 --yes --json
+jl ib-cluster quote <cluster_id> --count 2 --json                     # hourly cost before launching
+jl ib-cluster add-nodes <cluster_id> --count 2 --detach --yes --json  # reserve all or nothing; omit --detach to wait
+jl ib-cluster get <cluster_id> --json                                 # nodes, IB rails, nccl_env, hostfile
+jl ib-cluster hostfile <cluster_id> > hostfile                        # ready-to-use MPI/DeepSpeed hostfile
+jl ib-cluster remove-node <cluster_id> <machine_id> --yes --json      # destroy one node
+jl ib-cluster delete <cluster_id> --yes --json                        # delete an empty cluster
+```
+
+Things to know about InfiniBand clusters:
+
+- A fabric is homogeneous (one GPU type per fabric) and fixed for the cluster's life. Check `jl ib-cluster fabrics` first.
+- Every node needs an SSH key, at least 500GB of boot disk (`--storage`), and is always on-demand (not spot).
+- Adding multiple nodes (`--count 1` to `16`) is all-or-nothing placement. Pass `--detach` with `--json` to avoid blocking while nodes build.
+- The first node's VPC (`--vpc-id`, or the region's default VPC) becomes the cluster's VPC for every later node. An optional `--fs-id` on create mounts a shared filesystem at `/home/jl_fs` on every node.
+- Remove every node before deleting the cluster. Deleting a cluster keeps its VPC and shared filesystem.
+
 ## Running jobs with `jl run`
 
 ### How a run works
@@ -280,6 +301,7 @@ jl deploy delete <id> --yes --json
 Before you end a task, find everything that you created and that still costs money:
 
 - `jl list --json` shows instances (containers and VMs), with their status and cost.
+- `jl ib-cluster list --json` shows InfiniBand clusters (and their member nodes appear in `jl list --json` too).
 - `jl deploy list --json` shows deployments.
 - `jl filesystem list --json` shows filesystems.
 

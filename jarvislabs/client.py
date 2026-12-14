@@ -14,6 +14,7 @@ from jarvislabs.config import resolve_token
 from jarvislabs.deployments import Deployments
 from jarvislabs.exceptions import AuthError
 from jarvislabs.filesystems import Filesystems
+from jarvislabs.ib_clusters import IBClusters
 from jarvislabs.instances import Instances
 from jarvislabs.scripts import Scripts
 from jarvislabs.ssh_keys import SSHKeys
@@ -35,6 +36,7 @@ class Client:
         self.scripts = Scripts(self._transport)
         self.filesystems = Filesystems(self._transport)
         self.vpcs = Vpcs(self._transport)
+        self.ib_clusters = IBClusters(self._transport)
         self.instances = Instances(self._transport, self.ssh_keys)
         self.deployments = Deployments(self._transport)
         self.models = Models(self._transport)

@@ -169,6 +169,7 @@ jl ssh-key add ~/.ssh/id_ed25519.pub --name "my-key"
 jl scripts add ./setup.sh --name "install-deps"
 jl filesystem create --name "datasets" --storage 200
 jl vpc create my-net --cidr 10.50.0.0/24 --region IN1
+jl ib-cluster fabrics
 jl get <id>                  # Shows Jupyter + exposed port URLs
 ```
 
@@ -232,6 +233,37 @@ with Client() as client:
 
     for ip in client.vpcs.ips(vpc.vpc_id):
         print(ip.private_ip, ip.machine_id)
+```
+
+### InfiniBand Clusters (multi-node GPU training)
+
+Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect live IB rail health, NCCL environment variables, and a ready-to-use hostfile.
+
+```bash
+jl ib-cluster fabrics                                              # Free whole nodes per fabric
+jl ib-cluster create train1 --region IN2 --fabric fabric-1         # Create a cluster (add --fs-id for shared storage)
+jl ib-cluster quote <cluster-id> --count 2                         # Price before launching
+jl ib-cluster add-nodes <cluster-id> --count 2                     # Launch nodes (add --detach to return immediately)
+jl ib-cluster get <cluster-id>                                     # Nodes, IB rails, NCCL env, hostfile
+jl ib-cluster hostfile <cluster-id> > hostfile                     # Export MPI/DeepSpeed hostfile
+jl ib-cluster remove-node <cluster-id> <machine-id>                # Destroy one node
+jl ib-cluster delete <cluster-id>                                  # Delete an empty cluster
+```
+
+```python
+from jarvislabs import Client
+
+with Client() as client:
+    fabrics = client.ib_clusters.fabrics("IN2", gpu_type="H200")
+    cluster = client.ib_clusters.create(name="train1", region="IN2", fabric=fabrics[0].fabric)
+    quote = client.ib_clusters.quote_nodes(cluster.cluster_id, count=2)
+    launched = client.ib_clusters.add_nodes(cluster.cluster_id, count=2)
+    detail = client.ib_clusters.wait_for_nodes(
+        cluster.cluster_id,
+        [node.machine_id for node in launched.nodes],
+        region=launched.region,
+    )
+    print(detail.hostfile_text)
 ```
 
 ## Development

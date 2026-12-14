@@ -29,7 +29,8 @@ app = typer.Typer(
         "  [bold]jl destroy <id>[/bold]                            [rgb(100,100,100)]delete permanently[/rgb(100,100,100)]\n"
         "  [bold]jl models list[/bold]                             [rgb(100,100,100)]pay-per-token models and prices[/rgb(100,100,100)]\n"
         '  [bold]jl models chat <model> "Hello"[/bold]             [rgb(100,100,100)]call a model, no deployment needed[/rgb(100,100,100)]\n'
-        "  [bold]jl deploy managed-models create[/bold]            [rgb(100,100,100)]deploy a ready-made model (pick from a list)[/rgb(100,100,100)]\n\n"
+        "  [bold]jl deploy managed-models create[/bold]            [rgb(100,100,100)]deploy a ready-made model (pick from a list)[/rgb(100,100,100)]\n"
+        "  [bold]jl ib-cluster fabrics[/bold]                      [rgb(100,100,100)]InfiniBand GPU cluster capacity[/rgb(100,100,100)]\n\n"
         "[dim]Every command supports[/dim] [bold]--help[/bold] [dim]for details:[/dim]\n"
         "  [dim]jl create --help    jl run --help    jl ssh-key --help[/dim]\n\n"
         "[dim]Using a coding agent? Run[/dim] [bold]jl setup[/bold] [dim]to install the jl skill. "
@@ -75,7 +76,7 @@ def get_client() -> Client:
 def main() -> None:
     """Entry point for `jl` command (wired via pyproject.toml [project.scripts])."""
     # Command modules import `app` from this module, so they can only load after it exists.
-    from jarvislabs.cli import commands, deploy, instance, models, run, setup, update  # noqa: F401
+    from jarvislabs.cli import commands, deploy, ib_cluster, instance, models, run, setup, update  # noqa: F401
 
     try:
         app()
