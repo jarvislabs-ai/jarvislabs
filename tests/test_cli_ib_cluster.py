@@ -364,10 +364,10 @@ def test_ib_fabrics_table_renders_regions_and_counts():
         assert expected in out
 
 
-def test_ib_clusters_table_escapes_markup():
+def test_ib_clusters_table_renders_full_id_and_name_at_80_columns():
     clusters = [
         IBCluster(
-            cluster_id="cluster-aaaa1111",
+            cluster_id="cluster-67bdd60fa157ff6a",
             name="my [b]cluster",
             region="india-noida-01",
             fabric="fabric-1",
@@ -376,11 +376,20 @@ def test_ib_clusters_table_escapes_markup():
         )
     ]
 
-    out = _capture_render(render.ib_clusters_table, clusters)
+    buf = StringIO()
+    old_stdout = render.stdout_console
+    render.stdout_console = Console(file=buf, force_terminal=False, color_system=None, width=80)
+    try:
+        render.ib_clusters_table(clusters)
+    finally:
+        render.stdout_console = old_stdout
+    out = buf.getvalue()
 
+    assert "cluster-67bdd60fa157ff6a" in out
     assert "my [b]cluster" in out
     assert "IN2" in out
     assert "fabric-1" in out
+    assert "7" in out
 
 
 def test_ib_cluster_detail_renders_nodes_rails_nccl_and_hostfile():

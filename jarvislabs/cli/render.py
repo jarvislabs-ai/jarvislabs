@@ -408,12 +408,10 @@ def ib_clusters_table(clusters: list) -> None:
 
     table = _table("IB Clusters")
     table.add_column("ID", style="cyan", no_wrap=True)
-    table.add_column("Name", style="bold")
+    table.add_column("Name", style="bold", overflow="fold")
     table.add_column("Region", no_wrap=True)
     table.add_column("Fabric", no_wrap=True)
-    table.add_column("VPC", no_wrap=True)
-    table.add_column("Filesystem", justify="right", no_wrap=True)
-    table.add_column("Created", style="dim", no_wrap=True)
+    table.add_column("FS", justify="right", no_wrap=True)
 
     for cluster in clusters:
         table.add_row(
@@ -421,13 +419,11 @@ def ib_clusters_table(clusters: list) -> None:
             escape(cluster.name),
             region_label(cluster.region),
             escape(cluster.fabric) if cluster.fabric else "—",
-            escape(cluster.vpc_id) if cluster.vpc_id else "—",
             str(cluster.fs_id) if cluster.fs_id is not None else "—",
-            _started_label(cluster.created_at),
         )
 
     stdout_console.print(table)
-    info("Tip: run 'jl ib-cluster get <ID>' for nodes, IB fabric health, NCCL env, and hostfile")
+    info("Tip: run 'jl ib-cluster get <ID>' for nodes, VPC, IB fabric health, NCCL env, and hostfile")
 
 
 def ib_cluster_summary(cluster) -> None:
@@ -514,7 +510,7 @@ def ib_cluster_detail(detail) -> None:
     else:
         info(f"No nodes yet. Add nodes with: jl ib-cluster add-nodes {detail.cluster_id} --count 2")
 
-    if ib_fabric and ib_fabric.ib_enabled:
+    if detail.nodes and ib_fabric and ib_fabric.ib_enabled:
         if ib_fabric.nccl_env:
             stdout_console.print()
             stdout_console.print(Rule("[bold]NCCL Environment[/bold]", align="left", style="dim"))
@@ -526,7 +522,7 @@ def ib_cluster_detail(detail) -> None:
             stdout_console.print(Rule("[bold]Hostfile[/bold]", align="left", style="dim"))
             stdout_console.print(detail.hostfile_text, markup=False, highlight=False)
             info(f"Tip: export hostfile with 'jl ib-cluster hostfile {detail.cluster_id} > hostfile'")
-        elif detail.nodes:
+        else:
             info("Hostfile is available once at least one node is Running with active IB rails.")
 
 
