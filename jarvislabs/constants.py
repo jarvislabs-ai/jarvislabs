@@ -81,7 +81,6 @@ DEPLOYMENT_TRANSIENT_STATUS: frozenset[int] = RETRY_STATUS_CODES | frozenset({0}
 IB_CLUSTER_REGIONS: tuple[str, ...] = (INDIA_NOIDA_REGION, CHENNAI_REGION)
 CLUSTER_MIN_NODE_STORAGE_GB = 500
 CLUSTER_MAX_NODES_PER_ADD = 16
-CLUSTER_DEFAULT_GPU_TYPE = "H200"
 
 # ── Token factory ────────────────────────────────────────────────────────────
 

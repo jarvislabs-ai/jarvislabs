@@ -130,7 +130,7 @@ def ib_cluster_hostfile(
     if not entries:
         render.die(f"No running InfiniBand nodes available for hostfile in cluster {cluster_id}.")
 
-    render.stdout_console.print(detail.hostfile_text, markup=False, highlight=False)
+    typer.echo(detail.hostfile_text)
 
 
 @ib_cluster_app.command("create")

@@ -312,15 +312,16 @@ def test_add_nodes_validates_flags(monkeypatch):
 # ── Hostfile command ─────────────────────────────────────────────────────────
 
 
-def test_hostfile_prints_raw_lines(monkeypatch):
+def test_hostfile_prints_raw_lines(monkeypatch, capsys):
     mock_client = MagicMock()
     mock_client.ib_clusters.get.return_value = _sample_detail()
     monkeypatch.setattr(ib_cluster, "get_client", lambda: mock_client)
     monkeypatch.setattr(ib_cluster.render, "spinner", lambda *args, **kwargs: nullcontext())
 
-    out = _capture_render(ib_cluster.ib_cluster_hostfile, "cluster-aaaa1111")
+    ib_cluster.ib_cluster_hostfile("cluster-aaaa1111")
 
-    assert out.strip() == "10.101.0.11 slots=8"
+    captured = capsys.readouterr()
+    assert captured.out == "10.101.0.11 slots=8\n"
 
 
 def test_hostfile_dies_when_no_running_ib_nodes(monkeypatch):
@@ -421,6 +422,32 @@ def test_ib_cluster_detail_empty_cluster_shows_add_nodes_hint():
     out = _capture_render(render.ib_cluster_detail, _sample_detail(with_nodes=False))
 
     assert "jl ib-cluster add-nodes cluster-aaaa1111" in out
+    assert "NCCL Environment" not in out
+
+
+def test_ib_cluster_detail_degraded_and_paused_hostfile_note():
+    detail = _sample_detail(hostfile=[])
+    assert detail.ib_fabric is not None
+    assert detail.ib_fabric.fabric is not None
+    detail.ib_fabric.fabric.state = "degraded"
+    detail.ib_fabric.fabric.rails_up = 4
+
+    out = _capture_render(render.ib_cluster_detail, detail)
+
+    assert "degraded · 4/8 rails up" in out
+    assert "Hostfile is available once at least one node is Running" in out
+
+
+def test_ib_cluster_detail_disabled_ib_omits_nccl_and_hostfile():
+    detail = _sample_detail()
+    assert detail.ib_fabric is not None
+    detail.ib_fabric.ib_enabled = False
+
+    out = _capture_render(render.ib_cluster_detail, detail)
+
+    assert "train1-node-1" in out
+    assert "NCCL Environment" not in out
+    assert "Hostfile" not in out
 
 
 def test_ib_cluster_quote_rendering():

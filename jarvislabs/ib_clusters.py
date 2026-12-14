@@ -11,7 +11,6 @@ import time
 from typing import TYPE_CHECKING
 
 from jarvislabs.constants import (
-    CLUSTER_DEFAULT_GPU_TYPE,
     CLUSTER_MAX_NODES_PER_ADD,
     CLUSTER_MIN_NODE_STORAGE_GB,
     DEFAULT_POLL_TIMEOUT_S,
@@ -20,6 +19,7 @@ from jarvislabs.constants import (
     RETRY_STATUS_CODES,
 )
 from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
+from jarvislabs.instances import _wait_until_instance_destroying_or_missing
 from jarvislabs.models import (
     FabricCapacity,
     IBCluster,
@@ -34,6 +34,9 @@ from jarvislabs.responses import _backend_msg, _declared_failure
 
 if TYPE_CHECKING:
     from jarvislabs.transport import Transport
+
+_TERMINAL_NON_RUNNING_STATUSES = frozenset({"Paused", "Stopped", "Destroying", "Restarted", "Resumed"})
+_MAX_NODE_POLL_RETRIES = 5
 
 
 def _validate_cluster_name(name: str) -> str:
@@ -72,8 +75,9 @@ class IBClusters:
     def fabrics(self, region: str | None = None, *, gpu_type: str | None = None) -> list[FabricCapacity]:
         """List InfiniBand fabrics and their free whole-node capacity.
 
-        When ``region`` is omitted, queries all IB-enabled regions. When
-        ``gpu_type`` is given, filters to fabrics hosting that GPU type.
+        When ``region`` is omitted, queries all IB-enabled regions. Regions
+        returning 400 (no IB configured) are skipped during the multi-region
+        scan; non-400 errors surface so outages are not hidden.
         """
         if region is not None:
             internal_region = normalize_region(region)
@@ -82,20 +86,13 @@ class IBClusters:
             return self._fetch_region_fabrics(internal_region, gpu_type=gpu_type)
 
         results: list[FabricCapacity] = []
-        last_error: APIError | None = None
-        succeeded = 0
         for reg in IB_CLUSTER_REGIONS:
             try:
                 results.extend(self._fetch_region_fabrics(reg, gpu_type=gpu_type))
-                succeeded += 1
             except APIError as exc:
                 if exc.status_code == 400:
-                    # Region has no IB fabric configured — skip during multi-region scan.
-                    succeeded += 1
                     continue
-                last_error = exc
-        if succeeded == 0 and last_error is not None:
-            raise last_error
+                raise
         return results
 
     def get(self, cluster_id: str, *, region: str | None = None) -> IBClusterDetail:
@@ -140,7 +137,8 @@ class IBClusters:
         """Determine the GPU type to send when quoting or adding nodes.
 
         Uses ``gpu_type`` verbatim if supplied; otherwise infers from existing
-        nodes or the cluster's homogeneous fabric, falling back to H200.
+        nodes or the cluster's homogeneous fabric. Raises ValidationError when
+        the GPU type cannot be determined instead of guessing.
         """
         if gpu_type and gpu_type.strip():
             return gpu_type.strip()
@@ -151,11 +149,19 @@ class IBClusters:
         if cluster.fabric:
             try:
                 for row in self._fetch_region_fabrics(cluster.region):
-                    if row.fabric == cluster.fabric and row.available_nodes:
+                    if row.fabric == cluster.fabric and len(row.available_nodes) == 1:
                         return next(iter(row.available_nodes))
             except APIError:
                 pass
-        return CLUSTER_DEFAULT_GPU_TYPE
+        if not isinstance(cluster, IBClusterDetail):
+            detail = self.get(cluster.cluster_id, region=cluster.region)
+            for node in detail.nodes:
+                if node.gpu_type:
+                    return node.gpu_type
+        raise ValidationError(
+            f"Could not determine the GPU type for IB cluster {cluster.cluster_id}. "
+            "Pass --gpu explicitly (e.g. --gpu H200 or --gpu H100)."
+        )
 
     def quote_nodes(
         self,
@@ -226,7 +232,21 @@ class IBClusters:
             raise APIError(0, f"Failed to add nodes to IB cluster: {_backend_msg(resp)}")
         result = IBClusterAddNodesResult(**{**resp, "region": resolved_region})
         if not result.nodes:
-            result.nodes = [IBClusterLaunchedNode(machine_id=result.machine_id, name=result.name)]
+            if result.count == 1:
+                result.nodes = [IBClusterLaunchedNode(machine_id=result.machine_id, name=result.name)]
+            else:
+                raise APIError(
+                    0,
+                    f"Incomplete launch response for IB cluster {cluster_id}: expected {result.count} nodes, got 0. "
+                    f"Check status with: jl ib-cluster get {cluster_id}",
+                )
+        elif len(result.nodes) != result.count:
+            raise APIError(
+                0,
+                f"Incomplete launch response for IB cluster {cluster_id}: "
+                f"expected {result.count} nodes, got {len(result.nodes)}. "
+                f"Check status with: jl ib-cluster get {cluster_id}",
+            )
         return result
 
     def wait_for_nodes(
@@ -237,36 +257,40 @@ class IBClusters:
         region: str | None = None,
         timeout: float = DEFAULT_POLL_TIMEOUT_S,
     ) -> IBClusterDetail:
-        """Poll until every launched node reaches Running or fails, then return cluster detail."""
+        """Poll until every launched node reaches Running or fails, then verify against cluster detail."""
         resolved_region = self._resolve_region(cluster_id, region)
-        if not machine_ids:
+        requested_ids = list(dict.fromkeys(machine_ids))
+        if not requested_ids:
             return self.get(cluster_id, region=resolved_region)
 
         base_url = region_base_url(resolved_region)
-        pending = list(dict.fromkeys(machine_ids))
+        pending = list(requested_ids)
         running: list[int] = []
         failed: dict[int, str] = {}
+        transient_errors: dict[int, int] = {}
+        not_found_errors: dict[int, int] = {}
         deadline = time.monotonic() + timeout
-        transient_errors = 0
-        max_transient_errors = 5
 
         while pending and time.monotonic() < deadline:
             for mid in list(pending):
                 try:
                     resp = self._t.request("GET", "misc/status", params={"machine_id": mid}, base_url=base_url)
                     status = StatusResponse(**resp)
-                    transient_errors = 0
+                    transient_errors[mid] = 0
+                    not_found_errors[mid] = 0
                 except NotFoundError:
-                    # 404 = no status/error row yet -> still initializing
-                    transient_errors = 0
+                    not_found_errors[mid] = not_found_errors.get(mid, 0) + 1
+                    if not_found_errors[mid] >= _MAX_NODE_POLL_RETRIES:
+                        pending.remove(mid)
+                        failed[mid] = "machine not found while waiting for startup"
                     continue
                 except APIError as exc:
                     if exc.status_code not in RETRY_STATUS_CODES | {0}:
                         raise
-                    transient_errors += 1
-                    if transient_errors >= max_transient_errors:
+                    transient_errors[mid] = transient_errors.get(mid, 0) + 1
+                    if transient_errors[mid] >= _MAX_NODE_POLL_RETRIES:
                         raise
-                    break
+                    continue
 
                 if status.status == "Running":
                     pending.remove(mid)
@@ -275,39 +299,65 @@ class IBClusters:
                     pending.remove(mid)
                     code_hint = f" (code={status.code})" if status.code else ""
                     failed[mid] = f"{status.error or 'unknown error'}{code_hint}"
-                elif status.status == "Paused":
+                elif status.status in _TERMINAL_NON_RUNNING_STATUSES:
                     pending.remove(mid)
-                    failed[mid] = "transitioned to Paused before becoming Running"
+                    failed[mid] = f"transitioned to {status.status} before becoming Running"
 
             if pending:
                 time.sleep(POLL_INTERVAL_S)
 
-        if failed:
-            details = "; ".join(f"node {mid}: {reason}" for mid, reason in failed.items())
-            partial = f" ({len(running)} node(s) are Running)" if running else ""
+        if failed or pending:
+            parts: list[str] = []
+            if failed:
+                details = "; ".join(f"node {mid}: {reason}" for mid, reason in failed.items())
+                parts.append(f"{len(failed)} node(s) failed ({details})")
+            if pending:
+                ids = ", ".join(str(mid) for mid in pending)
+                parts.append(f"timed out after {int(timeout)}s waiting for {len(pending)} node(s) ({ids})")
+            if running:
+                parts.append(f"{len(running)} node(s) reached Running")
             raise APIError(
                 0,
-                f"{len(failed)} node(s) failed in IB cluster {cluster_id}{partial}: {details}. "
+                f"IB cluster {cluster_id}: {'; '.join(parts)}. Check status with: jl ib-cluster get {cluster_id}",
+            )
+
+        detail = self.get(cluster_id, region=resolved_region)
+        nodes_by_id = {node.machine_id: node for node in detail.nodes}
+        not_running = [
+            f"node {mid} ({nodes_by_id[mid].status if mid in nodes_by_id else 'missing'})"
+            for mid in requested_ids
+            if mid not in nodes_by_id or nodes_by_id[mid].status != "Running"
+        ]
+        if not_running:
+            raise APIError(
+                0,
+                f"Not all launched nodes are Running in IB cluster {cluster_id}: {', '.join(not_running)}. "
                 f"Check status with: jl ib-cluster get {cluster_id}",
             )
-        if pending:
-            ids = ", ".join(str(mid) for mid in pending)
-            raise APIError(
-                0,
-                f"Timed out after {int(timeout)}s waiting for {len(pending)} node(s) ({ids}) in IB cluster "
-                f"{cluster_id}. They may still come up shortly. Check: jl ib-cluster get {cluster_id}",
-            )
-        return self.get(cluster_id, region=resolved_region)
+        return detail
 
     def remove_node(self, cluster_id: str, machine_id: int, *, region: str | None = None) -> bool:
         """Drain one node out of an IB cluster (permanently destroys the VM)."""
         resolved_region = self._resolve_region(cluster_id, region)
-        resp = self._t.request(
-            "DELETE",
-            f"cluster/{cluster_id}/nodes/{machine_id}",
-            base_url=region_base_url(resolved_region),
-        )
+        try:
+            resp = self._t.request(
+                "DELETE",
+                f"cluster/{cluster_id}/nodes/{machine_id}",
+                base_url=region_base_url(resolved_region),
+            )
+        except APIError as exc:
+            # Destroying a multi-GPU IB VM can outlive proxy timeouts while the
+            # backend teardown is already underway. Only recover on transient
+            # 5xx / timeout errors — 4xx responses are real refusals.
+            if exc.status_code in RETRY_STATUS_CODES | {0} and _wait_until_instance_destroying_or_missing(
+                self._t, machine_id
+            ):
+                return True
+            raise
+
         if _declared_failure(resp):
+            if _wait_until_instance_destroying_or_missing(self._t, machine_id):
+                return True
             raise APIError(0, f"Failed to remove node {machine_id}: {_backend_msg(resp)}")
         return True
 

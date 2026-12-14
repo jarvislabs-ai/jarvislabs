@@ -173,6 +173,15 @@ class TestIBClusterListAndGet:
         assert len(fabrics) == 1
         assert fabrics[0].region == INDIA_NOIDA_REGION
 
+    def test_fabrics_surfaces_non_400_outage_during_multi_region_scan(self, mock_transport):
+        mock_transport.request.side_effect = [
+            APIError(503, "service unavailable"),
+            APIError(400, "Region has no InfiniBand fabric"),
+        ]
+
+        with pytest.raises(APIError, match="service unavailable"):
+            IBClusters(mock_transport).fabrics()
+
     def test_fabrics_raises_when_explicit_region_errors(self, mock_transport):
         mock_transport.request.side_effect = APIError(400, "Region 'europe-01' has no InfiniBand fabric.")
 
@@ -280,11 +289,36 @@ class TestIBClusterNodes:
 
         assert IBClusters(mock_transport).resolve_node_gpu_type(cluster) == "H100"
 
-    def test_resolve_gpu_type_falls_back_to_h200_on_error(self, mock_transport):
+    def test_resolve_gpu_type_falls_back_to_cluster_nodes_when_fabric_empty(self, mock_transport):
         cluster = IBCluster(**_CLUSTER_H100)
-        mock_transport.request.side_effect = APIError(500, "boom")
+        mock_transport.request.side_effect = [
+            [{"fabric": "fabric-2", "available_nodes": {}}],
+            {
+                **_CLUSTER_H100,
+                "nodes": [
+                    {
+                        "machine_id": 100,
+                        "name": "h100-run-node-1",
+                        "status": "Running",
+                        "gpu_type": "H100",
+                        "num_gpus": 8,
+                    }
+                ],
+                "node_count": 1,
+            },
+        ]
 
-        assert IBClusters(mock_transport).resolve_node_gpu_type(cluster) == "H200"
+        assert IBClusters(mock_transport).resolve_node_gpu_type(cluster) == "H100"
+
+    def test_resolve_gpu_type_raises_when_unknown_instead_of_guessing_h200(self, mock_transport):
+        cluster = IBCluster(**_CLUSTER_H100)
+        mock_transport.request.side_effect = [
+            [{"fabric": "fabric-2", "available_nodes": {}}],
+            {**_CLUSTER_H100, "nodes": [], "node_count": 0},
+        ]
+
+        with pytest.raises(ValidationError, match="Pass --gpu explicitly"):
+            IBClusters(mock_transport).resolve_node_gpu_type(cluster)
 
     def test_quote_nodes_infers_region_and_fabric_gpu_type(self, mock_transport):
         mock_transport.request.side_effect = [
@@ -352,7 +386,7 @@ class TestIBClusterNodes:
         assert result.model_dump()["region"] == "IN2"
         assert [n.machine_id for n in result.nodes] == [25048, 25049]
 
-    def test_add_nodes_synthesizes_nodes_list_if_omitted(self, mock_transport):
+    def test_add_nodes_synthesizes_single_node_when_omitted(self, mock_transport):
         mock_transport.request.return_value = {
             "cluster_id": "cluster-aaaa1111",
             "machine_id": 25048,
@@ -368,6 +402,19 @@ class TestIBClusterNodes:
         assert len(result.nodes) == 1
         assert result.nodes[0].machine_id == 25048
         assert result.nodes[0].name == "my-node"
+
+    def test_add_nodes_rejects_incomplete_multi_node_response(self, mock_transport):
+        mock_transport.request.return_value = {
+            "cluster_id": "cluster-aaaa1111",
+            "machine_id": 25048,
+            "num_gpus": 8,
+            "name": "train1-node-1",
+            "count": 2,
+            "nodes": [{"machine_id": 25048, "name": "train1-node-1"}],
+        }
+
+        with pytest.raises(APIError, match=r"Incomplete launch response.*expected 2 nodes, got 1"):
+            IBClusters(mock_transport).add_nodes("cluster-aaaa1111", count=2, gpu_type="H200", region="IN2")
 
     def test_add_nodes_validates_count_storage_and_name(self, mock_transport):
         mgr = IBClusters(mock_transport)
@@ -386,7 +433,7 @@ class TestIBClusterNodes:
 
 
 class TestWaitForNodes:
-    def test_polls_until_all_nodes_running_then_fetches_detail(self, mock_transport):
+    def test_polls_until_all_nodes_running_then_verifies_detail(self, mock_transport):
         mock_transport.request.side_effect = [
             NotFoundError("not yet"),  # 25048 initializing
             {"status": "Initialised", "error": None, "code": None},  # 25049
@@ -404,29 +451,77 @@ class TestWaitForNodes:
         assert detail.node_count == 2
         assert mock_transport.request.call_count == 5
 
-    def test_reports_partial_failure_after_all_nodes_settle(self, mock_transport):
+    def test_detects_node_no_longer_running_in_final_detail(self, mock_transport):
+        drifted_detail = {
+            **_CLUSTER_DETAIL,
+            "nodes": [
+                {**_CLUSTER_DETAIL["nodes"][0], "status": "Paused"},
+                _CLUSTER_DETAIL["nodes"][1],
+            ],
+        }
         mock_transport.request.side_effect = [
             {"status": "Running", "error": None, "code": None},
-            {"status": "Failed", "error": "node provisioning failed", "code": 500},
+            {"status": "Running", "error": None, "code": None},
+            drifted_detail,
         ]
 
-        with pytest.raises(
-            APIError,
-            match=r"1 node\(s\) failed.*1 node\(s\) are Running.*node 25049: node provisioning failed",
-        ):
+        with pytest.raises(APIError, match=r"Not all launched nodes are Running.*node 25048 \(Paused\)"):
             IBClusters(mock_transport).wait_for_nodes("cluster-aaaa1111", [25048, 25049], region=INDIA_NOIDA_REGION)
 
-    def test_tolerates_transient_errors(self, mock_transport):
+    def test_transient_error_on_one_node_does_not_starve_sibling(self, mock_transport):
         mock_transport.request.side_effect = [
-            APIError(502, "bad gateway"),
-            {"status": "Running", "error": None, "code": None},
+            APIError(502, "bad gateway"),  # 25048 transient
+            {"status": "Running", "error": None, "code": None},  # 25049 still polled in same round!
+            {"status": "Running", "error": None, "code": None},  # 25048 succeeds next round
             _CLUSTER_DETAIL,
         ]
 
         with patch("jarvislabs.ib_clusters.time.sleep"):
-            detail = IBClusters(mock_transport).wait_for_nodes("cluster-aaaa1111", [25048], region=INDIA_NOIDA_REGION)
+            detail = IBClusters(mock_transport).wait_for_nodes(
+                "cluster-aaaa1111", [25048, 25049], region=INDIA_NOIDA_REGION
+            )
 
         assert detail.cluster_id == "cluster-aaaa1111"
+        assert mock_transport.request.call_count == 4
+
+    def test_reports_failed_running_and_pending_together_on_timeout(self, mock_transport):
+        mock_transport.request.side_effect = [
+            {"status": "Running", "error": None, "code": None},  # 25048 running
+            {"status": "Failed", "error": "node provisioning failed", "code": 500},  # 25049 failed
+            {"status": "Initialised", "error": None, "code": None},  # 25050 still pending
+        ]
+
+        with (
+            patch("jarvislabs.ib_clusters.time.monotonic", side_effect=[0, 10, 601]),
+            patch("jarvislabs.ib_clusters.time.sleep"),
+            pytest.raises(
+                APIError,
+                match=r"1 node\(s\) failed.*node 25049: node provisioning failed.*timed out.*25050.*1 node\(s\) reached Running",
+            ),
+        ):
+            IBClusters(mock_transport).wait_for_nodes(
+                "cluster-aaaa1111", [25048, 25049, 25050], region=INDIA_NOIDA_REGION
+            )
+
+    def test_persistent_404_fails_after_bounded_retries(self, mock_transport):
+        mock_transport.request.side_effect = NotFoundError("Invalid machine ID")
+
+        with (
+            patch("jarvislabs.ib_clusters.time.sleep"),
+            pytest.raises(APIError, match="machine not found while waiting for startup"),
+        ):
+            IBClusters(mock_transport).wait_for_nodes("cluster-aaaa1111", [25048], region=INDIA_NOIDA_REGION)
+
+        assert mock_transport.request.call_count == 5
+
+    @pytest.mark.parametrize("terminal_status", ["Paused", "Stopped", "Destroying"])
+    def test_terminal_non_running_status_fails_fast(self, mock_transport, terminal_status):
+        mock_transport.request.return_value = {"status": terminal_status, "error": None, "code": None}
+
+        with pytest.raises(APIError, match=f"transitioned to {terminal_status} before becoming Running"):
+            IBClusters(mock_transport).wait_for_nodes("cluster-aaaa1111", [25048], region=INDIA_NOIDA_REGION)
+
+        assert mock_transport.request.call_count == 1
 
     def test_permanent_error_raises_immediately(self, mock_transport):
         mock_transport.request.side_effect = APIError(400, "bad request")
@@ -441,7 +536,7 @@ class TestWaitForNodes:
         with (
             patch("jarvislabs.ib_clusters.time.monotonic", side_effect=[0, 10, 601]),
             patch("jarvislabs.ib_clusters.time.sleep"),
-            pytest.raises(APIError, match=r"Timed out.*25048.*jl ib-cluster get cluster-aaaa1111"),
+            pytest.raises(APIError, match=r"timed out.*25048.*jl ib-cluster get cluster-aaaa1111"),
         ):
             IBClusters(mock_transport).wait_for_nodes("cluster-aaaa1111", [25048], region=INDIA_NOIDA_REGION)
 
@@ -459,7 +554,31 @@ class TestIBClusterRemoveAndDelete:
             call("DELETE", "cluster/cluster-aaaa1111/nodes/25048", base_url=REGION_URLS[INDIA_NOIDA_REGION]),
         ]
 
-    def test_remove_node_raises_on_declared_failure(self, mock_transport):
+    @patch("jarvislabs.ib_clusters._wait_until_instance_destroying_or_missing", return_value=True)
+    def test_remove_node_recovers_on_gateway_timeout_when_destroying(self, mock_wait, mock_transport):
+        mock_transport.request.side_effect = APIError(504, "Unknown error")
+
+        assert IBClusters(mock_transport).remove_node("cluster-aaaa1111", 25048, region="IN2") is True
+        mock_wait.assert_called_once_with(mock_transport, 25048)
+
+    @patch("jarvislabs.ib_clusters._wait_until_instance_destroying_or_missing", return_value=False)
+    def test_remove_node_reraises_gateway_timeout_if_not_destroying(self, mock_wait, mock_transport):
+        mock_transport.request.side_effect = APIError(504, "Gateway Timeout")
+
+        with pytest.raises(APIError, match="Gateway Timeout"):
+            IBClusters(mock_transport).remove_node("cluster-aaaa1111", 25048, region="IN2")
+        mock_wait.assert_called_once_with(mock_transport, 25048)
+
+    @patch("jarvislabs.ib_clusters._wait_until_instance_destroying_or_missing")
+    def test_remove_node_does_not_mask_409_conflict(self, mock_wait, mock_transport):
+        mock_transport.request.side_effect = APIError(409, "Node 25048 is initialised — wait for it to reach Running")
+
+        with pytest.raises(APIError, match="wait for it to reach Running"):
+            IBClusters(mock_transport).remove_node("cluster-aaaa1111", 25048, region="IN2")
+        mock_wait.assert_not_called()
+
+    @patch("jarvislabs.ib_clusters._wait_until_instance_destroying_or_missing", return_value=False)
+    def test_remove_node_raises_on_declared_failure(self, _mock_wait, mock_transport):
         mock_transport.request.return_value = {"success": False, "message": "node is busy"}
 
         with pytest.raises(APIError, match="node is busy"):
