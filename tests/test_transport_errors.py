@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib.metadata import PackageNotFoundError, version
+
 import httpx
 import pytest
 
@@ -245,3 +247,34 @@ def test_submit_stream_wraps_connection_errors():
 def test_structured_detail_reads_as_text():
     payload = {"detail": {"message": "Choose a gpu_type for this model", "gpu_types": ["H100", "H200"]}}
     assert extract_message(payload) == "Choose a gpu_type for this model. gpu_types: H100, H200"
+
+
+def test_transport_sends_package_user_agent_header():
+    transport = Transport(token="t")
+    try:
+        request = transport._client.build_request("GET", "https://example.test/users/fetch")
+        assert request.headers["user-agent"] == f"jarvislabs-python/{version('jarvislabs')}"
+    finally:
+        transport.close()
+
+
+def test_transport_falls_back_to_unknown_user_agent_when_uninstalled(monkeypatch):
+    def _missing(_name: str) -> str:
+        raise PackageNotFoundError("jarvislabs")
+
+    monkeypatch.setattr("jarvislabs.transport.version", _missing)
+    transport = Transport(token="t")
+    try:
+        request = transport._client.build_request("GET", "https://example.test/users/fetch")
+        assert request.headers["user-agent"] == "jarvislabs-python/unknown"
+    finally:
+        transport.close()
+
+
+def test_transport_sends_api_version_header():
+    transport = Transport(token="t")
+    try:
+        request = transport._client.build_request("GET", "https://example.test/users/fetch")
+        assert request.headers["x-api-version"] == "2.0"
+    finally:
+        transport.close()
