@@ -473,14 +473,13 @@ def ib_cluster_detail(detail) -> None:
 
         table = _table("Nodes")
         table.add_column("ID", style="cyan", no_wrap=True)
-        table.add_column("Name", style="bold")
+        table.add_column("Name", style="bold", overflow="fold")
         table.add_column("Status", no_wrap=True)
         table.add_column("GPU", no_wrap=True)
         if show_rails:
             table.add_column("Rails", justify="right", no_wrap=True)
         table.add_column("Private IP", no_wrap=True)
         table.add_column("Public IP", no_wrap=True)
-        table.add_column("SSH", style="cyan")
 
         for node in detail.nodes:
             status_style = _status_style(node.status)
@@ -500,13 +499,13 @@ def ib_cluster_detail(detail) -> None:
                 [
                     node.private_ip or "—",
                     node.public_ip or "—",
-                    escape(node.ssh) if node.ssh else "—",
                 ]
             )
             table.add_row(*row)
 
         stdout_console.print()
         stdout_console.print(table)
+        info("Tip: SSH into any node with 'jl ssh <ID>'")
     else:
         info(f"No nodes yet. Add nodes with: jl ib-cluster add-nodes {detail.cluster_id} --count 2")
 
