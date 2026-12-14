@@ -189,7 +189,7 @@ def test_instance_create_prompt_normalizes_lowercase_region(monkeypatch):
 
 def test_instance_create_passes_region_to_client(monkeypatch):
     mock_client = MagicMock()
-    mock_client.instances.create.return_value = MagicMock(machine_id=123)
+    mock_client.instances.create.return_value = MagicMock(machine_id=123, status="Running")
     monkeypatch.setattr(instance, "get_client", lambda: mock_client)
     monkeypatch.setattr(instance.render, "confirm", lambda *args, **kwargs: True)
     monkeypatch.setattr(instance.render, "spinner", lambda *args, **kwargs: nullcontext())

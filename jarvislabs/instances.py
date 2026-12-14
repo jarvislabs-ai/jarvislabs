@@ -103,6 +103,17 @@ def is_cpu_vm(instance: Instance) -> bool:
     return getattr(instance, "template", None) == "vm" and getattr(instance, "gpu_type", None) == "CPU"
 
 
+def _vm_resume_spot(instance: Instance, is_spot: bool | None) -> bool:
+    paused_spot = instance.is_spot is True
+    if is_spot is not None and is_spot != paused_spot:
+        tier = "Spot" if paused_spot else "On-Demand"
+        raise ValidationError(
+            f"VM {instance.machine_id} can only resume as {tier}. "
+            "Resume without specifying a tier, or create a new VM to change tiers."
+        )
+    return paused_spot
+
+
 def _lifecycle_endpoint(instance: Instance, action: str) -> str:
     """Pick the backend endpoint for a lifecycle action (pause/destroy) by instance kind."""
     if is_cpu_vm(instance):
@@ -385,25 +396,6 @@ class Instances:
         region = instance.region or DEFAULT_REGION
         base_url = region_base_url(region)
         is_vm = instance.template == "vm"
-        paused_is_spot = instance.is_spot is True
-
-        if is_vm or is_cpu_vm(instance):
-            if is_spot is None:
-                effective_is_spot = paused_is_spot
-            elif bool(is_spot) != paused_is_spot:
-                if paused_is_spot:
-                    raise ValidationError(
-                        f"VM {machine_id} is a Spot VM and can only resume as Spot. "
-                        f"Omit is_spot (or pass is_spot=True) to resume as Spot, or create a new On-Demand VM."
-                    )
-                raise ValidationError(
-                    f"VM {machine_id} is an On-Demand VM and can only resume as On-Demand. "
-                    f"Omit is_spot (or pass is_spot=False) to resume."
-                )
-            else:
-                effective_is_spot = paused_is_spot
-        else:
-            effective_is_spot = bool(is_spot)
 
         if is_cpu_vm(instance):
             if gpu_type is not None:
@@ -423,10 +415,11 @@ class Instances:
                 name=name,
                 vcpus=vcpus,
                 ram=ram,
-                is_spot=effective_is_spot,
+                is_spot=is_spot,
                 vpc_id=vpc_id,
             )
 
+        effective_is_spot = _vm_resume_spot(instance, is_spot) if is_vm else bool(is_spot)
         if vcpus is not None or ram is not None:
             raise ValidationError("--vcpus and --ram are only supported for CPU VMs.")
         if fs_id is not None:
@@ -505,10 +498,11 @@ class Instances:
         name: str | None,
         vcpus: int | None,
         ram: int | None,
-        is_spot: bool = False,
+        is_spot: bool | None = None,
         vpc_id: str | None = None,
     ) -> Instance:
-        """Resume a paused CPU VM through the CPU VM backend endpoint."""
+        """Resume a CPU VM in its original Spot or On-Demand tier."""
+        is_spot = _vm_resume_spot(instance, is_spot)
         if (vcpus is None) != (ram is None):
             raise ValidationError("CPU VM sizing requires both --vcpus and --ram.")
         if storage is not None and storage < DEFAULT_STORAGE_GB:

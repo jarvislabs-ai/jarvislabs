@@ -23,6 +23,7 @@ from jarvislabs.ssh import (
 )
 
 if TYPE_CHECKING:
+    from jarvislabs.client import Client
     from jarvislabs.models import Instance
 
 _MACHINE_PANEL = "Machine Management"
@@ -250,7 +251,7 @@ def instance_create(
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
     if spot and (template == "vm" or cpu):
         nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
-        render.warning(f"Spot VMs can be preempted with 60s email notice{nvme_note} and always resume as Spot.")
+        render.warning(f"Spot VMs have a 60s grace period before automatic pause{nvme_note} and always resume as Spot.")
     prompt = f"Create {noun} ({', '.join(details)})?"
     if not render.confirm(prompt, skip=state.yes):
         raise typer.Exit()
@@ -276,13 +277,20 @@ def instance_create(
             vpc_id=vpc_id,
         )
 
-    if state.json_output:
-        render.print_json(inst)
-        return
+    _show_launch_result(inst, client, "Instance" if noun == "instance" else noun)
 
-    label = "Instance" if noun == "instance" else noun
-    render.success(f"{label} {inst.machine_id} is Running.")
-    render.instance_detail(inst, client.account.currency())
+
+def _show_launch_result(inst: Instance, client: Client, label: str) -> None:
+    message = f"{label} {inst.machine_id} is {inst.status}."
+    running = inst.status == "Running"
+    if state.json_output:
+        render.print_json(inst if running else inst.model_dump() | {"error": message})
+    else:
+        if running:
+            render.success(message)
+        render.instance_detail(inst, client.account.currency())
+    if not running:
+        raise typer.Exit(code=1)
 
 
 @app.command("rename", rich_help_panel=_MACHINE_PANEL)
@@ -423,12 +431,7 @@ def instance_resume(
     if inst.machine_id != machine_id:
         render.warning(f"Instance ID changed: {machine_id} → {inst.machine_id}")
 
-    if state.json_output:
-        render.print_json(inst)
-        return
-
-    render.success(f"Instance {inst.machine_id} is Running.")
-    render.instance_detail(inst, client.account.currency())
+    _show_launch_result(inst, client, "Instance")
 
 
 @app.command("destroy", rich_help_panel=_MACHINE_PANEL)

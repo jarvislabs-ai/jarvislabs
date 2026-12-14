@@ -44,8 +44,6 @@ def _resolve_region(
         candidates = [s for s in active_for_gpu if s.workload_type in ("vm", None)]
     else:
         candidates = [s for s in active_for_gpu if s.workload_type in ("container", None)]
-    if is_spot:
-        candidates = [s for s in candidates if s.spot_price is not None]
     if not candidates:
         # GPU exists but not for this workload type — fail early
         if all_for_gpu:
@@ -60,10 +58,14 @@ def _resolve_region(
             if not active_for_gpu:
                 raise ValidationError(f"{gpu_type} is not available in any supported region right now.")
             kind = "VM" if template == "vm" else "container"
-            if is_spot:
-                raise ValidationError(f"Spot is not available for {gpu_type} right now.")
             raise ValidationError(f"{gpu_type} is not available for {kind} instances right now.")
         return fallback
+
+    if is_spot:
+        candidates = [s for s in candidates if s.spot_price is not None]
+        if not candidates:
+            kind = "VMs" if template == "vm" else "containers"
+            raise ValidationError(f"Spot is not available for {gpu_type} {kind}. Check on-demand availability.")
 
     _priority = {r: i for i, r in enumerate(REGION_PRIORITY)}
     candidates.sort(key=lambda s: _priority.get(s.region, len(REGION_PRIORITY)))
@@ -124,8 +126,12 @@ def _check_gpu_in_region(
             )
         raise ValidationError(f"{gpu_type} is not available in {label}.")
 
-    if require_spot and not any(s.spot_price is not None for s in in_region):
-        raise ValidationError(f"Spot is not available for {gpu_type} in {label} right now.")
+    if require_spot:
+        in_region = [s for s in in_region if s.spot_price is not None]
+        if not in_region:
+            kind = "VMs" if template == "vm" else "containers"
+            hint = "" if resume_only else " Check on-demand availability."
+            raise ValidationError(f"Spot is not available for {gpu_type} {kind} in {label}.{hint}")
 
     free = any(_available_devices(s, is_spot=require_spot) >= num_gpus for s in in_region)
     if not free:

@@ -261,10 +261,12 @@ def instance_detail(inst, currency: str = "USD") -> None:
     rows.extend(_service_url_rows(inst))
     _print_detail_table(rows)
     if inst.status == "Preempting":
-        warning(
-            "Spot VM is preempting — flush checkpoints off ephemeral local NVMe SSD now. "
-            "Persistent root/data disks, shared filesystems, VPC IP, and Reserved IP are preserved."
-        )
+        if inst.template != "vm":
+            warning("Spot container is preempting. Save files under /home now. Other local files will be lost.")
+        elif is_cpu_vm(inst):
+            warning("Spot CPU VM is preempting. Save your work to disk now.")
+        else:
+            warning("Spot GPU VM is preempting. Move files off local NVMe storage now. It is wiped on pause.")
 
 
 def ssh_keys_table(keys: list) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +12,7 @@ from jarvislabs.cli import render
 from jarvislabs.cli.app import app
 from jarvislabs.exceptions import APIError, ValidationError
 from jarvislabs.instances import Instances, _poll_until_running
-from jarvislabs.models import Instance
+from jarvislabs.models import Instance, ServerMetaGPU
 from jarvislabs.ssh_keys import SSHKeys
 
 runner = CliRunner()
@@ -135,7 +136,7 @@ def test_sdk_resume_spot_vm_preserves_spot_and_rejects_conversion():
     # Explicitly passing is_spot=False on a Spot VM raises ValidationError
     with (
         patch("jarvislabs.instances._get_instance", return_value=paused_spot_vm),
-        pytest.raises(ValidationError, match="is a Spot VM and can only resume as Spot"),
+        pytest.raises(ValidationError, match="can only resume as Spot"),
     ):
         _make_instances(MagicMock()).resume(600, is_spot=False)
 
@@ -310,8 +311,6 @@ def test_cli_resume_passes_is_spot_none_by_default_and_true_when_explicit():
 
 
 def test_cli_create_spot_vm_json_output_stays_valid_json():
-    import json
-
     fake_inst = Instance(
         machine_id=740,
         template="vm",
@@ -332,3 +331,81 @@ def test_cli_create_spot_vm_json_output_stays_valid_json():
         parsed = json.loads(res.output)
         assert parsed["machine_id"] == 740
         assert parsed["is_spot"] is True
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_cpu_vm_resume_preserves_spot_by_default(direct):
+    vm = Instance(
+        machine_id=42,
+        template="vm",
+        gpu_type="CPU",
+        cores=4,
+        ram=16,
+        status="Paused",
+        is_spot=True,
+        region=_SERVER_META["server_meta"][0]["region"],
+    )
+    transport = MagicMock()
+    transport.request.side_effect = [_SERVER_META, _SSH_KEYS, {"machine_id": 43}]
+    instances = _make_instances(transport)
+    options = {"machine_id": 42, "storage": None, "name": None, "vcpus": None, "ram": None}
+    with (
+        patch("jarvislabs.instances._get_instance", return_value=vm),
+        patch("jarvislabs.instances._poll_until_running"),
+    ):
+        if direct:
+            instances.resume_cpu_vm(vm, **options)
+        else:
+            instances.resume(42)
+
+    post = transport.request.call_args
+    assert post.args == ("POST", "templates/vm/cpu/resume")
+    assert post.kwargs["json"]["is_spot"] is True
+    with pytest.raises(ValidationError, match="can only resume as Spot"):
+        instances.resume_cpu_vm(vm, **options, is_spot=False)
+
+
+@pytest.mark.parametrize(
+    ("template", "gpu", "advice"), [("pytorch", "L4", "/home"), ("vm", "CPU", "save your work"), ("vm", "L4", "NVMe")]
+)
+def test_preemption_storage_advice(template, gpu, advice, capsys, monkeypatch):
+    monkeypatch.setattr(render.state, "json_output", False)
+    inst = Instance(machine_id=42, template=template, gpu_type=gpu, status="Preempting", is_spot=True)
+    render.instance_detail(inst)
+    warning = capsys.readouterr().err
+    assert advice.lower() in warning.lower()
+    assert ("NVMe" in warning) == (template == "vm" and gpu != "CPU")
+    assert ("Spot container" in warning) == (template != "vm")
+
+
+@pytest.mark.parametrize("args", [["create", "--vm", "--gpu", "L4", "--spot"], ["resume", "42"]])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_preempting_launch_does_not_report_success(args, as_json):
+    inst = Instance(machine_id=43, template="vm", gpu_type="L4", status="Preempting", is_spot=True)
+    client = MagicMock()
+    client.instances.create.return_value = client.instances.resume.return_value = inst
+    client.account.currency.return_value = "USD"
+    with patch("jarvislabs.cli.instance.get_client", return_value=client):
+        res = runner.invoke(app, [*args, "--yes"] + (["--json"] if as_json else []))
+    assert res.exit_code == 1
+    assert "is Running" not in res.output
+    assert "Preempting" in res.output
+    if as_json:
+        data = json.loads(res.stdout)
+        assert data["machine_id"] == 43
+        assert data["status"] == "Preempting"
+        assert "Preempting" in data["error"]
+
+
+@pytest.mark.parametrize("price", [None, 0.0])
+@pytest.mark.parametrize("region", [None, "IN2"])
+def test_missing_vm_spot_price_suggests_on_demand(price, region):
+    vm = dict(_SERVER_META["server_meta"][0], spot_price=price, spot_num_free_devices=0)
+    gpu = ServerMetaGPU(**vm)
+    assert gpu.model_dump()["spot_price"] is None
+    assert render._spot_cell(gpu, "₹", empty="—") == "—"
+
+    transport = MagicMock()
+    transport.request.return_value = {"server_meta": [vm, dict(vm, workload_type="container", spot_price=1.0)]}
+    with pytest.raises(ValidationError, match=r"Spot is not available.*on-demand"):
+        _make_instances(transport).create(template="vm", gpu_type="H100", is_spot=True, region=region)

@@ -134,6 +134,11 @@ class ServerMetaGPU(BaseModel):
     ram_per_gpu: int | None = None
     workload_type: str | None = None
 
+    @field_validator("spot_price")
+    @classmethod
+    def _normalize_spot_price(cls, price: float | None) -> float | None:
+        return price if price is not None and price > 0 else None
+
     @field_validator("num_free_devices", "effective_num_free_devices", mode="before")
     @classmethod
     def _coerce(cls, v: Any) -> int:

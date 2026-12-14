@@ -53,7 +53,7 @@ If the choice changes what the user pays and they did not say what they want, as
 ### Kinds of instance
 
 - **GPU container** (`jl create --gpu <type>`). The default kind. It starts from a template (`pytorch` unless you pass `--template`). It has JupyterLab, a browser IDE, and HTTPS URLs for web services. Only its home folder is kept when you pause it.
-- **GPU VM** (`jl create --gpu <type> --vm`). A full virtual machine that you reach over SSH only. It keeps its whole disk when you pause it.
+- **GPU VM** (`jl create --gpu <type> --vm`). A full virtual machine that you reach over SSH only. It keeps its persistent disks when you pause it. Local NVMe storage is wiped.
 - **CPU VM** (`jl create --vm --cpu`). For work that needs no GPU. If you leave out `--vcpus` and `--ram`, you get the smallest plan. If you set one of them, set both.
 
 Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers, and CPU VMs cannot attach filesystems. `--spot` works on GPU containers, GPU VMs, and CPU VMs (not InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
@@ -75,9 +75,10 @@ Some options work only with some kinds. For example, `--template` and `--http-po
 
 ### Pause, resume and destroy
 
-An instance is in one of three main states:
+Common instance states include the following.
 
-- **Running.** You pay for the GPU (or CPU) and the disk. SSH, `exec`, `upload`, `download` and `jl run` work only in this state.
+- **Running.** You pay for the GPU (or CPU) and the disk. You can connect and run jobs.
+- **Preempting.** Jarvislabs is about to pause your Spot instance. On a VM, use SSH, `exec`, `upload` or `download` while you still have access. Check `jl get <id>` for the deadline. If `jl create` or `jl resume` returns a preempting instance, the command exits with code 1. Check the returned machine ID before retrying.
 - **Paused.** The GPU is released and you pay only for the disk. Your files are kept, as described in "Files, and what a pause keeps".
 - **Destroyed.** The instance and its disk are gone. This cannot be undone.
 
@@ -89,7 +90,7 @@ Use `jl pause <id>`, `jl resume <id>` and `jl destroy <id>`.
 - You can make the disk bigger on resume (`--storage`), but not smaller.
 - To resize a CPU VM, pass both `--vcpus` and `--ram`.
 
-**Spot instances are cheaper but can be taken back.** When capacity is needed, JarvisLabs pauses your spot instance (with 60 seconds' email notice for Spot VMs). Your persistent disks and files are kept; ephemeral local NVMe SSD is wiped. For containers, a resume is on-demand unless you pass `--spot` again; for VMs, Spot VMs always resume as Spot and On-Demand VMs always resume as On-Demand.
+**Spot instances are cheaper but can be taken back.** When capacity is needed, Jarvislabs pauses your Spot instance. Spot VMs have a 60-second grace period. VMs always resume in their original tier. Containers resume on-demand unless you pass `--spot` again.
 
 ### Running commands, SSH and web services
 
@@ -119,7 +120,7 @@ In this guide, `<home>` means `/home` on containers and `/home/<user>` on VMs.
 What a pause keeps:
 
 - **On a container**, only `<home>` is kept. That includes your files, the Python environments that `jl run` creates, and attached filesystems. Everything outside `<home>` is reset on resume: `apt` installs, global `pip` installs, `/tmp` and `/root`. To set these up again on every start, pass `--setup "<command>"` to `jl run`, or attach a startup script.
-- **On a VM**, the whole disk is kept.
+- **On a VM**, persistent disks are kept. Any files on local NVMe storage are lost.
 
 ### Filesystems, startup scripts and private networks
 
