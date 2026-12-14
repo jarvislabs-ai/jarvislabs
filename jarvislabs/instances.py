@@ -103,6 +103,17 @@ def is_cpu_vm(instance: Instance) -> bool:
     return getattr(instance, "template", None) == "vm" and getattr(instance, "gpu_type", None) == "CPU"
 
 
+def _vm_resume_spot(instance: Instance, is_spot: bool | None) -> bool:
+    paused_spot = instance.is_spot is True
+    if is_spot is not None and is_spot != paused_spot:
+        tier = "Spot" if paused_spot else "On-Demand"
+        raise ValidationError(
+            f"VM {instance.machine_id} can only resume as {tier}. "
+            "Resume without specifying a tier, or create a new VM to change tiers."
+        )
+    return paused_spot
+
+
 def _lifecycle_endpoint(instance: Instance, action: str) -> str:
     """Pick the backend endpoint for a lifecycle action (pause/destroy) by instance kind."""
     if is_cpu_vm(instance):
@@ -137,6 +148,7 @@ class Instances:
         vcpus: int | None = None,
         ram: int | None = None,
         region: str | None = None,
+        is_spot: bool = False,
     ) -> tuple[int, int, str]:
         """Resolve the CPU VM size and region from backend cpu_meta before prompting."""
         return choose_cpu_vm_plan(
@@ -144,6 +156,7 @@ class Instances:
             vcpus=vcpus,
             ram=ram,
             region=normalize_region(region),
+            is_spot=is_spot,
         )
 
     def create(
@@ -191,21 +204,18 @@ class Instances:
                 raise ValidationError("--fs-id is not supported with CPU VMs.")
             if arguments:
                 raise ValidationError("--arguments is not supported with CPU VMs.")
-            if is_spot:
-                raise ValidationError("Spot instances are not available for CPU VMs.")
             return self.create_cpu_vm(
                 vcpus=vcpus,
                 ram=ram,
                 storage=storage,
                 name=name,
                 region=region,
+                is_spot=is_spot,
                 vpc_id=vpc_id,
             )
 
         if not gpu_type:
             raise ValidationError("gpu_type is required (e.g. 'A100', 'H100', 'L4')")
-        if is_spot and template == "vm":
-            raise ValidationError("Spot instances are only supported for GPU containers.")
         if name:
             _validate_instance_name(name)
 
@@ -274,6 +284,7 @@ class Instances:
         storage: int,
         name: str,
         region: str | None,
+        is_spot: bool = False,
         vpc_id: str | None = None,
     ) -> Instance:
         """Create a CPU VM through the dedicated backend endpoint.
@@ -297,6 +308,7 @@ class Instances:
             vcpus=vcpus,
             ram=ram,
             region=normalized_region,
+            is_spot=is_spot,
         )
 
         payload: dict = {
@@ -306,6 +318,7 @@ class Instances:
             "hdd": storage,
             "region": selected_region,
             "name": name,
+            "is_spot": is_spot,
             "duration": "hour",
             "disk_type": "ssd",
         }
@@ -328,6 +341,8 @@ class Instances:
 
     def pause(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)
+        if instance.status == "Preempting":
+            raise ValidationError(f"Instance {machine_id} is already preempting and pausing automatically.")
         base_url = region_base_url(instance.region or DEFAULT_REGION)
         endpoint = _lifecycle_endpoint(instance, "pause")
 
@@ -355,10 +370,21 @@ class Instances:
         fs_id: int | None = None,
         vcpus: int | None = None,
         ram: int | None = None,
-        is_spot: bool = False,
+        is_spot: bool | None = None,
         vpc_id: str | None = None,
     ) -> Instance:
+        """Resume a paused instance.
+
+        For VMs, ``is_spot=None`` preserves the VM's original Spot/On-Demand
+        tier; passing an explicit mismatched boolean raises ``ValidationError``.
+        For containers, ``is_spot=None`` defaults to On-Demand (``False``).
+        """
         instance = _get_instance(self._t, machine_id)
+        if instance.status == "Preempting":
+            raise ValidationError(
+                f"Instance {machine_id} is currently preempting and pausing. "
+                f"Wait until status is Paused, then run: jl resume {machine_id}"
+            )
         if instance.status != "Paused":
             raise ValidationError(f"Can only resume a Paused instance (current status: {instance.status})")
         if name:
@@ -382,8 +408,6 @@ class Instances:
                 raise ValidationError("Startup scripts are not supported when resuming CPU VMs.")
             if fs_id is not None:
                 raise ValidationError("--fs-id is not supported when resuming CPU VMs.")
-            if is_spot:
-                raise ValidationError("Spot instances are not available for CPU VMs.")
             return self.resume_cpu_vm(
                 instance,
                 machine_id=machine_id,
@@ -391,13 +415,13 @@ class Instances:
                 name=name,
                 vcpus=vcpus,
                 ram=ram,
+                is_spot=is_spot,
                 vpc_id=vpc_id,
             )
 
+        effective_is_spot = _vm_resume_spot(instance, is_spot) if is_vm else bool(is_spot)
         if vcpus is not None or ram is not None:
             raise ValidationError("--vcpus and --ram are only supported for CPU VMs.")
-        if is_spot and is_vm:
-            raise ValidationError("Spot instances are only supported for GPU containers.")
         if fs_id is not None:
             _ensure_filesystem_exists(self._t, fs_id, region=region)
 
@@ -410,9 +434,9 @@ class Instances:
                 region,
                 resume_only=True,
                 template=instance.template,
-                require_spot=is_spot,
+                require_spot=effective_is_spot,
             )
-        if is_spot:
+        if effective_is_spot:
             effective_spot_gpu = gpu_type or instance.gpu_type
             if not effective_spot_gpu:
                 raise ValidationError("Cannot resume as spot because the instance GPU type is unknown.")
@@ -437,7 +461,7 @@ class Instances:
             "machine_id": machine_id,
             "gpu_type": gpu_type or instance.gpu_type,
             "num_gpus": num_gpus or instance.num_gpus,
-            "is_spot": is_spot,
+            "is_spot": effective_is_spot,
             "hdd": storage or instance.storage_gb,
             "name": name or instance.name,
             "duration": "hour",
@@ -474,15 +498,25 @@ class Instances:
         name: str | None,
         vcpus: int | None,
         ram: int | None,
+        is_spot: bool | None = None,
         vpc_id: str | None = None,
     ) -> Instance:
-        """Resume a paused CPU VM through the CPU VM backend endpoint."""
+        """Resume a CPU VM in its original Spot or On-Demand tier."""
+        is_spot = _vm_resume_spot(instance, is_spot)
         if (vcpus is None) != (ram is None):
             raise ValidationError("CPU VM sizing requires both --vcpus and --ram.")
         if storage is not None and storage < DEFAULT_STORAGE_GB:
             raise ValidationError(f"CPU VMs require at least {DEFAULT_STORAGE_GB}GB storage.")
         if vcpus is not None and ram is not None:
-            choose_cpu_vm_plan(self._t, vcpus=vcpus, ram=ram, region=instance.region)
+            choose_cpu_vm_plan(self._t, vcpus=vcpus, ram=ram, region=instance.region, is_spot=is_spot)
+        elif is_spot and instance.cores and instance.ram:
+            choose_cpu_vm_plan(
+                self._t,
+                vcpus=instance.cores,
+                ram=instance.ram,
+                region=instance.region,
+                is_spot=True,
+            )
         self._require_ssh_key()
 
         payload: dict = {
@@ -490,6 +524,7 @@ class Instances:
             "num_cpus": 1,
             "hdd": storage or instance.storage_gb,
             "name": name or instance.name,
+            "is_spot": is_spot,
         }
         if vcpus is not None and ram is not None:
             payload["vcpus"] = vcpus
@@ -514,6 +549,11 @@ class Instances:
 
     def destroy(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)
+        if instance.status == "Preempting":
+            raise ValidationError(
+                f"Instance {machine_id} is currently preempting and pausing. "
+                f"Wait until status is Paused, then run: jl destroy {machine_id}"
+            )
         base_url = region_base_url(instance.region or DEFAULT_REGION)
         endpoint = _lifecycle_endpoint(instance, "destroy")
 
@@ -581,8 +621,14 @@ def _poll_until_running(transport: Transport, machine_id: int, region: str) -> N
             time.sleep(POLL_INTERVAL_S)
             continue
 
-        if status.status == "Running":
+        if status.status in {"Running", "Preempting"}:
             return
+        if status.status == "Paused":
+            raise APIError(
+                0,
+                f"Instance {machine_id} transitioned to Paused before becoming Running "
+                f"(it may have been preempted). Check it with: jl get {machine_id}",
+            )
         if status.status == "Failed":
             code_hint = f" (code={status.code})" if status.code else ""
             raise APIError(0, f"Instance creation failed: {status.error or 'unknown error'}{code_hint}")

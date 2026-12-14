@@ -44,8 +44,6 @@ def _resolve_region(
         candidates = [s for s in active_for_gpu if s.workload_type in ("vm", None)]
     else:
         candidates = [s for s in active_for_gpu if s.workload_type in ("container", None)]
-    if is_spot:
-        candidates = [s for s in candidates if s.spot_price is not None]
     if not candidates:
         # GPU exists but not for this workload type — fail early
         if all_for_gpu:
@@ -60,10 +58,14 @@ def _resolve_region(
             if not active_for_gpu:
                 raise ValidationError(f"{gpu_type} is not available in any supported region right now.")
             kind = "VM" if template == "vm" else "container"
-            if is_spot:
-                raise ValidationError(f"Spot is not available for {gpu_type} right now.")
             raise ValidationError(f"{gpu_type} is not available for {kind} instances right now.")
         return fallback
+
+    if is_spot:
+        candidates = [s for s in candidates if s.spot_price is not None]
+        if not candidates:
+            kind = "VMs" if template == "vm" else "containers"
+            raise ValidationError(f"Spot is not available for {gpu_type} {kind}. Check on-demand availability.")
 
     _priority = {r: i for i, r in enumerate(REGION_PRIORITY)}
     candidates.sort(key=lambda s: _priority.get(s.region, len(REGION_PRIORITY)))
@@ -124,12 +126,17 @@ def _check_gpu_in_region(
             )
         raise ValidationError(f"{gpu_type} is not available in {label}.")
 
-    if require_spot and not any(s.spot_price is not None for s in in_region):
-        raise ValidationError(f"Spot is not available for {gpu_type} in {label} right now.")
+    if require_spot:
+        in_region = [s for s in in_region if s.spot_price is not None]
+        if not in_region:
+            kind = "VMs" if template == "vm" else "containers"
+            hint = "" if resume_only else " Check on-demand availability."
+            raise ValidationError(f"Spot is not available for {gpu_type} {kind} in {label}.{hint}")
 
     free = any(_available_devices(s, is_spot=require_spot) >= num_gpus for s in in_region)
     if not free:
-        raise ValidationError(f"No free {gpu_type} GPUs in {label} right now. Try again later.")
+        tier = "spot " if require_spot else ""
+        raise ValidationError(f"No free {tier}{gpu_type} GPUs in {label} right now. Try again later.")
 
 
 def _validate_create_region(
@@ -150,6 +157,7 @@ def choose_cpu_vm_plan(
     vcpus: int | None,
     ram: int | None,
     region: str | None,
+    is_spot: bool = False,
 ) -> tuple[int, int, str]:
     """Return the requested CPU VM plan, or the smallest available plan.
 
@@ -162,10 +170,11 @@ def choose_cpu_vm_plan(
         raise ValidationError("Could not fetch CPU VM plans. Run jl resources to check availability.") from exc
 
     combinations = meta.cpu_meta.get("combinations") or []
+    tier_label = "Spot CPU VM" if is_spot else "CPU VM"
     if vcpus is None and ram is None:
-        available = [combo for combo in combinations if cpu_combo_available(combo)]
+        available = [combo for combo in combinations if cpu_combo_available(combo, is_spot=is_spot)]
         if not available:
-            raise ValidationError("No CPU VM plans available right now. Run jl resources to check availability.")
+            raise ValidationError(f"No {tier_label} plans available right now. Run jl resources to check availability.")
         available.sort(key=lambda combo: (int(combo.get("vcpus") or 0), int(combo.get("ram_gb") or 0)))
         combo = available[0]
     else:
@@ -179,26 +188,29 @@ def choose_cpu_vm_plan(
         )
         if combo is None:
             raise ValidationError(f"Invalid CPU VM size: {vcpus} vCPU / {ram}GB RAM.")
-        if not cpu_combo_available(combo):
-            raise ValidationError(f"CPU VM size {vcpus} vCPU / {ram}GB RAM is not available right now.")
+        if not cpu_combo_available(combo, is_spot=is_spot):
+            raise ValidationError(f"{tier_label} size {vcpus} vCPU / {ram}GB RAM is not available right now.")
 
-    selected_region = select_cpu_region(combo, region=region)
+    selected_region = select_cpu_region(combo, region=region, is_spot=is_spot)
     return int(combo["vcpus"]), int(combo["ram_gb"]), selected_region
 
 
-def cpu_combo_available(combo: dict) -> bool:
+def cpu_combo_available(combo: dict, *, is_spot: bool = False) -> bool:
     """Return True when a CPU size is available in at least one region."""
+    if is_spot:
+        return bool(combo.get("spot_available")) and any((combo.get("spot_regions") or {}).values())
     return bool(combo.get("available")) and any((combo.get("regions") or {}).values())
 
 
-def select_cpu_region(combo: dict, *, region: str | None) -> str:
+def select_cpu_region(combo: dict, *, region: str | None, is_spot: bool = False) -> str:
     """Pick the requested CPU VM region, or the first available preferred region."""
-    region_availability = combo.get("regions") or {}
+    region_availability = (combo.get("spot_regions") if is_spot else combo.get("regions")) or {}
+    tier_label = "Spot CPU VM" if is_spot else "CPU VM"
     if region is not None:
         if region_availability.get(region) is True:
             return region
         raise ValidationError(
-            f"CPU VM size {combo.get('vcpus')} vCPU / {combo.get('ram_gb')}GB RAM is not available in {region_code(region)}."
+            f"{tier_label} size {combo.get('vcpus')} vCPU / {combo.get('ram_gb')}GB RAM is not available in {region_code(region)}."
         )
 
     for candidate in REGION_PRIORITY:
@@ -207,4 +219,4 @@ def select_cpu_region(combo: dict, *, region: str | None) -> str:
     for candidate, available in region_availability.items():
         if available:
             return candidate
-    raise ValidationError("No CPU VM plans available right now. Run jl resources to check availability.")
+    raise ValidationError(f"No {tier_label} plans available right now. Run jl resources to check availability.")

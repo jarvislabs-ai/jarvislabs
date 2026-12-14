@@ -88,6 +88,7 @@ def test_instance_create_prompt_includes_vpc(monkeypatch):
 
 def test_instance_create_forwards_vpc_id_to_sdk(monkeypatch):
     mock_client = MagicMock()
+    mock_client.instances.create.return_value.status = "Running"
     monkeypatch.setattr(instance, "get_client", lambda: mock_client)
     monkeypatch.setattr(instance.render, "confirm", lambda *args, **kwargs: True)
     monkeypatch.setattr(instance.render, "spinner", lambda *args, **kwargs: nullcontext())
@@ -100,7 +101,7 @@ def test_instance_create_forwards_vpc_id_to_sdk(monkeypatch):
 
 def test_instance_resume_forwards_vpc_id_to_sdk(monkeypatch):
     mock_client = MagicMock()
-    mock_client.instances.resume.return_value = MagicMock(machine_id=10)
+    mock_client.instances.resume.return_value = MagicMock(machine_id=10, status="Running")
     monkeypatch.setattr(instance, "get_client", lambda: mock_client)
     monkeypatch.setattr(instance.render, "confirm", lambda *args, **kwargs: True)
     monkeypatch.setattr(instance.render, "spinner", lambda *args, **kwargs: nullcontext())

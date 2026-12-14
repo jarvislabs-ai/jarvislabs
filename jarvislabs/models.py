@@ -134,6 +134,11 @@ class ServerMetaGPU(BaseModel):
     ram_per_gpu: int | None = None
     workload_type: str | None = None
 
+    @field_validator("spot_price")
+    @classmethod
+    def _normalize_spot_price(cls, price: float | None) -> float | None:
+        return price if price is not None and price > 0 else None
+
     @field_validator("num_free_devices", "effective_num_free_devices", mode="before")
     @classmethod
     def _coerce(cls, v: Any) -> int:
@@ -178,6 +183,7 @@ class Instance(BaseModel):
     name: str | None = Field(default=None, validation_alias=AliasChoices("name", "instance_name"))
     is_reserved: bool | None = None
     is_spot: bool | None = None
+    preemption_deadline: str | None = None
     committed_resource_id: int | None = None
     reservation_info: dict[str, Any] | None = None
     billing_frequency: str | None = Field(default=None, validation_alias=AliasChoices("billing_frequency", "frequency"))
@@ -203,7 +209,7 @@ class Instance(BaseModel):
 
     @model_validator(mode="after")
     def normalize_connection_details(self) -> Instance:
-        if self.status == "Running":
+        if self.status in {"Running", "Preempting"}:
             return self
 
         # Hide connection details while the instance is unavailable.
