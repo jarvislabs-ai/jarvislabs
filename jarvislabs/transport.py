@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING
 
 import httpx
@@ -27,6 +28,16 @@ from jarvislabs.exceptions import APIError, error_from_response
 # Only idempotent methods are safe to retry: replaying a POST/PUT/DELETE after a
 # timeout can trigger a duplicate operation on the backend.
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+API_VERSION = "2.0"
+
+
+def _user_agent() -> str:
+    """Return the User-Agent string identifying this package version."""
+    try:
+        pkg_version = version("jarvislabs")
+    except PackageNotFoundError:
+        pkg_version = "unknown"
+    return f"jarvislabs-python/{pkg_version}"
 
 
 def _api_error(resp: httpx.Response) -> APIError:
@@ -50,7 +61,11 @@ class Transport:
                 write=HTTP_TIMEOUT_READ_S,
                 pool=HTTP_TIMEOUT_READ_S,
             ),
-            headers={"Authorization": f"Bearer {token}"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "User-Agent": _user_agent(),
+                "X-API-Version": API_VERSION,
+            },
         )
 
     def request(
