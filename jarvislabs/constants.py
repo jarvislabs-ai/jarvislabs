@@ -76,6 +76,12 @@ DEPLOYMENT_WAIT_TIMEOUT_S = 4500
 # deployment (retryable HTTP statuses plus 0 for connection/timeout).
 DEPLOYMENT_TRANSIENT_STATUS: frozenset[int] = RETRY_STATUS_CODES | frozenset({0})
 
+# ── InfiniBand clusters ──────────────────────────────────────────────────────
+
+IB_CLUSTER_REGIONS: tuple[str, ...] = (INDIA_NOIDA_REGION, CHENNAI_REGION)
+CLUSTER_MIN_NODE_STORAGE_GB = 500
+CLUSTER_MAX_NODES_PER_ADD = 16
+
 # ── Token factory ────────────────────────────────────────────────────────────
 
 # Pay-per-token model APIs; OpenAI-compatible.

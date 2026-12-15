@@ -102,6 +102,155 @@ class VpcIP(BaseModel):
     lsp_name: str | None = None
 
 
+# ── InfiniBand Clusters ──────────────────────────────────────────────────────
+
+
+class FabricCapacity(BaseModel):
+    """Free whole-node capacity per GPU type on one InfiniBand fabric."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    fabric: str
+    available_nodes: dict[str, int] = Field(default_factory=dict)
+    region: OptionalRegionCode = None
+
+
+class IBCluster(BaseModel):
+    """An InfiniBand cluster grouping whole-node GPU VMs on one fabric and VPC."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cluster_id: str
+    name: str
+    region: RegionCode
+    fabric: str | None = None
+    fs_id: int | None = None
+    vpc_id: str | None = None
+    status: str = "active"
+    status_updated_at: datetime | None = None
+    created_at: datetime | None = None
+
+
+class IBClusterNode(BaseModel):
+    """A whole-node GPU VM belonging to an InfiniBand cluster."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    machine_id: int
+    name: str
+    status: str
+    gpu_type: str | None = None
+    num_gpus: int | None = None
+    private_ip: str | None = None
+    public_ip: str | None = None
+    ssh: str | None = None
+
+    @model_validator(mode="after")
+    def normalize_connection_details(self) -> IBClusterNode:
+        # Public IPs are released on pause/stop; keep private_ip since cluster nodes always live in a VPC.
+        if self.status not in {"Running", "Preempting"}:
+            self.public_ip = None
+            self.ssh = None
+        return self
+
+
+class IBFabricInfo(BaseModel):
+    """InfiniBand fabric summary for a cluster."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    name: str | None = None
+    rails_up: int = 0
+    rails_total: int = 0
+    state: str | None = None
+    rate_gbps: int = 0
+
+
+class IBFabricNode(BaseModel):
+    """Per-node InfiniBand rail and bootstrap IP status."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    machine_id: int
+    name: str
+    status: str
+    bootstrap_ip: str | None = None
+    rails_up: int = 0
+
+
+class IBHostfileEntry(BaseModel):
+    """One hostfile entry (`<ip> slots=<slots>`) for a running IB node."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    ip: str
+    slots: int
+
+
+class IBFabric(BaseModel):
+    """InfiniBand fabric details: rail status, NCCL env, and hostfile."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cluster_id: str | None = None
+    region: OptionalRegionCode = None
+    ib_enabled: bool = False
+    fabric: IBFabricInfo | None = None
+    nodes: list[IBFabricNode] = Field(default_factory=list)
+    nccl_env: dict[str, str] = Field(default_factory=dict)
+    hostfile: list[IBHostfileEntry] | None = None
+
+
+class IBClusterDetail(IBCluster):
+    """Full cluster detail: metadata, member nodes, and IB fabric details."""
+
+    nodes: list[IBClusterNode] = Field(default_factory=list)
+    node_count: int = 0
+    ib_fabric: IBFabric | None = None
+
+    @property
+    def hostfile_text(self) -> str:
+        """MPI/DeepSpeed hostfile lines (`<ip> slots=<N>`) for running IB nodes."""
+        entries = (self.ib_fabric.hostfile if self.ib_fabric else None) or []
+        return "\n".join(f"{entry.ip} slots={entry.slots}" for entry in entries)
+
+
+class IBClusterNodesQuote(BaseModel):
+    """Price quote for adding nodes to an InfiniBand cluster."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    count: int
+    billing: str
+    currency: str
+    per_node: float
+    total: float
+    gpu_type: str | None = None
+
+
+class IBClusterLaunchedNode(BaseModel):
+    """One node reserved by an add-nodes call."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    machine_id: int
+    name: str
+
+
+class IBClusterAddNodesResult(BaseModel):
+    """Response from launching one or more nodes in an InfiniBand cluster."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    cluster_id: str
+    machine_id: int
+    name: str
+    num_gpus: int
+    count: int
+    region: OptionalRegionCode = None
+    nodes: list[IBClusterLaunchedNode] = Field(default_factory=list)
+
+
 # ── Templates ─────────────────────────────────────────────────────────────────
 
 

@@ -400,6 +400,202 @@ def vpc_ips_table(ips: list) -> None:
     stdout_console.print(table)
 
 
+# ── InfiniBand Clusters ──────────────────────────────────────────────────────
+
+
+def _ib_fabric_state_style(fabric_state: str | None) -> str:
+    return {
+        "active": "green",
+        "paused": "yellow",
+        "degraded": "red",
+    }.get(fabric_state or "", "white")
+
+
+def format_cluster_quote(quote) -> str:
+    """Compact one-line price string for confirmation prompts."""
+    sym = currency_symbol(quote.currency)
+    suffix = "/hr" if quote.billing == "hourly" else " term total"
+    if quote.count <= 1:
+        return f"{sym}{quote.total:.2f}{suffix}"
+    return f"{sym}{quote.total:.2f}{suffix} ({sym}{quote.per_node:.2f}/node)"
+
+
+def ib_fabrics_table(fabrics: list) -> None:
+    if not fabrics:
+        info("No InfiniBand fabrics found.")
+        return
+
+    table = _table("InfiniBand Fabrics")
+    table.add_column("Region", no_wrap=True)
+    table.add_column("Fabric", style="cyan", no_wrap=True)
+    table.add_column("GPU", style="bold", no_wrap=True)
+    table.add_column("Free Nodes", justify="right", no_wrap=True)
+
+    for row in fabrics:
+        if not row.available_nodes:
+            table.add_row(region_label(row.region), escape(row.fabric), "—", "[dim]0[/dim]")
+            continue
+        for gpu_type, free_count in row.available_nodes.items():
+            count_cell = f"[green]{free_count}[/green]" if free_count > 0 else "[dim]0[/dim]"
+            table.add_row(region_label(row.region), escape(row.fabric), escape(gpu_type), count_cell)
+
+    stdout_console.print(table)
+    info("Create a cluster: jl ib-cluster create <NAME> --region <REGION> --fabric <FABRIC>")
+
+
+def ib_clusters_table(clusters: list) -> None:
+    if not clusters:
+        info("No IB clusters found.")
+        return
+
+    table = _table("IB Clusters")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Name", style="bold", overflow="fold")
+    table.add_column("Region", no_wrap=True)
+    table.add_column("Fabric", no_wrap=True)
+    table.add_column("FS", justify="right", no_wrap=True)
+
+    for cluster in clusters:
+        table.add_row(
+            escape(cluster.cluster_id),
+            escape(cluster.name),
+            region_label(cluster.region),
+            escape(cluster.fabric) if cluster.fabric else "—",
+            str(cluster.fs_id) if cluster.fs_id is not None else "—",
+        )
+
+    stdout_console.print(table)
+    info("Tip: run 'jl ib-cluster get <ID>' for nodes, VPC, IB rail status, NCCL env, and hostfile")
+
+
+def _ib_cluster_base_rows(cluster) -> list[tuple[str, str]]:
+    return [
+        ("ID", f"[cyan]{escape(cluster.cluster_id)}[/cyan]"),
+        ("Name", f"[bold]{escape(cluster.name)}[/bold]"),
+        ("Status", escape(cluster.status)),
+        ("Region", region_label(cluster.region)),
+        ("Fabric", escape(cluster.fabric) if cluster.fabric else "—"),
+        ("VPC", escape(cluster.vpc_id) if cluster.vpc_id else "— (assigned on first node)"),
+        ("Filesystem", f"{cluster.fs_id} (/home/jl_fs)" if cluster.fs_id is not None else "—"),
+    ]
+
+
+def ib_cluster_summary(cluster) -> None:
+    rows = _ib_cluster_base_rows(cluster)
+    rows.append(("Created", _started_label(cluster.created_at)))
+    _print_detail_table(rows)
+
+
+def ib_cluster_detail(detail) -> None:
+    rows = _ib_cluster_base_rows(detail)
+    rows.append(("Nodes", str(detail.node_count)))
+
+    ib_fabric = detail.ib_fabric
+    if detail.node_count == 0:
+        rows.append(("IB Fabric", "— (no nodes)"))
+    elif ib_fabric and ib_fabric.fabric:
+        finfo = ib_fabric.fabric
+        fstate = finfo.state or "unknown"
+        fstyle = _ib_fabric_state_style(fstate)
+        parts = [f"[{fstyle}]{escape(fstate)}[/{fstyle}]", f"{finfo.rails_up}/{finfo.rails_total} rails up"]
+        if finfo.rate_gbps:
+            parts.append(f"{finfo.rate_gbps} Gbps/rail")
+        rows.append(("IB Fabric", " · ".join(parts)))
+
+    if detail.created_at:
+        rows.append(("Created", _started_label(detail.created_at)))
+
+    _print_detail_table(rows)
+
+    if detail.nodes:
+        rails_by_id = {n.machine_id: n.rails_up for n in ib_fabric.nodes} if ib_fabric else {}
+        show_rails = bool(rails_by_id)
+
+        table = _table("Nodes")
+        table.add_column("ID", style="cyan", no_wrap=True)
+        table.add_column("Name", style="bold", overflow="fold")
+        table.add_column("Status", no_wrap=True)
+        table.add_column("GPU", no_wrap=True)
+        if show_rails:
+            table.add_column("Rails", justify="right", no_wrap=True)
+        table.add_column("Private IP", no_wrap=True)
+        table.add_column("Public IP", no_wrap=True)
+
+        for node in detail.nodes:
+            status_style = _status_style(node.status)
+            gpu_cell = (
+                f"{node.num_gpus}x {node.gpu_type}" if node.num_gpus and node.gpu_type else (node.gpu_type or "—")
+            )
+            row = [
+                str(node.machine_id),
+                escape(node.name),
+                f"[{status_style}]{escape(node.status)}[/{status_style}]",
+                escape(gpu_cell),
+            ]
+            if show_rails:
+                rails = rails_by_id.get(node.machine_id)
+                row.append(str(rails) if rails is not None else "—")
+            row.extend(
+                [
+                    node.private_ip or "—",
+                    node.public_ip or "—",
+                ]
+            )
+            table.add_row(*row)
+
+        stdout_console.print()
+        stdout_console.print(table)
+        if any(node.status == "Running" for node in detail.nodes):
+            info("Tip: SSH into any node with 'jl ssh <ID>'")
+    else:
+        info(f"No nodes yet. Add nodes with: jl ib-cluster add-nodes {detail.cluster_id} --count 2")
+
+    if detail.nodes and ib_fabric and ib_fabric.ib_enabled:
+        if ib_fabric.nccl_env:
+            stdout_console.print()
+            stdout_console.print(Rule("[bold]NCCL Environment[/bold]", align="left", style="dim"))
+            for key, value in ib_fabric.nccl_env.items():
+                stdout_console.print(f"export {key}={value}", markup=False, highlight=False)
+
+        if ib_fabric.hostfile:
+            stdout_console.print()
+            stdout_console.print(Rule("[bold]Hostfile[/bold]", align="left", style="dim"))
+            stdout_console.print(detail.hostfile_text, markup=False, highlight=False)
+            info(f"Tip: export hostfile with 'jl ib-cluster hostfile {detail.cluster_id} > hostfile'")
+        else:
+            info("Hostfile is available once at least one node is Running with active IB rails.")
+
+
+def ib_cluster_quote(cluster_id: str, quote, *, gpu_type: str | None = None, storage: int | None = None) -> None:
+    sym = currency_symbol(quote.currency)
+    suffix = "/hr" if quote.billing == "hourly" else " (term total)"
+    nodes_label = f"{quote.count}x {escape(gpu_type)}" if gpu_type else str(quote.count)
+    rows = [
+        ("Cluster", f"[cyan]{escape(cluster_id)}[/cyan]"),
+        ("Nodes", f"[bold]{nodes_label}[/bold]"),
+    ]
+    if storage is not None:
+        rows.append(("Storage", f"{storage}GB / node"))
+    rows.extend(
+        [
+            ("Billing", escape(quote.billing)),
+            ("Per node", f"{sym}{quote.per_node:.2f}{suffix}"),
+            ("Total", f"[green]{sym}{quote.total:.2f}{suffix}[/green]"),
+        ]
+    )
+    _print_detail_table(rows)
+
+
+def ib_cluster_launched_nodes(result) -> None:
+    table = _table("Launching Nodes")
+    table.add_column("Machine ID", style="cyan", no_wrap=True)
+    table.add_column("Name", style="bold")
+    table.add_column("GPUs", justify="right", no_wrap=True)
+    for node in result.nodes:
+        table.add_row(str(node.machine_id), escape(node.name), str(result.num_gpus))
+    stdout_console.print(table)
+
+
 def runs_table(rows: list) -> None:
     """Render managed runs. Rows are (run_id, machine, kind, state, lifecycle, started) strings."""
     table = _table("Managed Runs")
@@ -1052,6 +1248,7 @@ def _status_style(status: str) -> str:
         "Running": "green",
         "Paused": "yellow",
         "Failed": "red",
+        "Initialised": "blue",
         "Creating": "blue",
         "Resuming": "blue",
         "Pausing": "yellow",
