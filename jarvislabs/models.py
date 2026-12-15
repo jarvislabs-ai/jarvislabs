@@ -145,6 +145,14 @@ class IBClusterNode(BaseModel):
     public_ip: str | None = None
     ssh: str | None = None
 
+    @model_validator(mode="after")
+    def normalize_connection_details(self) -> IBClusterNode:
+        # Public IPs are released on pause/stop; keep private_ip since cluster nodes always live in a VPC.
+        if self.status not in {"Running", "Preempting"}:
+            self.public_ip = None
+            self.ssh = None
+        return self
+
 
 class IBFabricInfo(BaseModel):
     """Live InfiniBand fabric health summary for a cluster."""
@@ -217,6 +225,7 @@ class IBClusterNodesQuote(BaseModel):
     currency: str
     per_node: float
     total: float
+    gpu_type: str | None = None
 
 
 class IBClusterLaunchedNode(BaseModel):

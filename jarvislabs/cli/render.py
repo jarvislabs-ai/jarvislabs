@@ -423,37 +423,35 @@ def ib_clusters_table(clusters: list) -> None:
         )
 
     stdout_console.print(table)
-    info("Tip: run 'jl ib-cluster get <ID>' for nodes, VPC, IB fabric health, NCCL env, and hostfile")
+    info("Tip: run 'jl ib-cluster get <ID>' for nodes, VPC, IB rail status, NCCL env, and hostfile")
 
 
-def ib_cluster_summary(cluster) -> None:
-    rows = [
+def _ib_cluster_base_rows(cluster) -> list[tuple[str, str]]:
+    return [
         ("ID", f"[cyan]{escape(cluster.cluster_id)}[/cyan]"),
         ("Name", f"[bold]{escape(cluster.name)}[/bold]"),
+        ("Status", escape(cluster.status)),
         ("Region", region_label(cluster.region)),
         ("Fabric", escape(cluster.fabric) if cluster.fabric else "—"),
         ("VPC", escape(cluster.vpc_id) if cluster.vpc_id else "— (assigned on first node)"),
         ("Filesystem", f"{cluster.fs_id} (/home/jl_fs)" if cluster.fs_id is not None else "—"),
-        ("Status", escape(cluster.status)),
-        ("Created", _started_label(cluster.created_at)),
     ]
+
+
+def ib_cluster_summary(cluster) -> None:
+    rows = _ib_cluster_base_rows(cluster)
+    rows.append(("Created", _started_label(cluster.created_at)))
     _print_detail_table(rows)
 
 
 def ib_cluster_detail(detail) -> None:
-    rows = [
-        ("ID", f"[cyan]{escape(detail.cluster_id)}[/cyan]"),
-        ("Name", f"[bold]{escape(detail.name)}[/bold]"),
-        ("Status", escape(detail.status)),
-        ("Region", region_label(detail.region)),
-        ("Fabric", escape(detail.fabric) if detail.fabric else "—"),
-        ("VPC", escape(detail.vpc_id) if detail.vpc_id else "— (assigned on first node)"),
-        ("Filesystem", f"{detail.fs_id} (/home/jl_fs)" if detail.fs_id is not None else "—"),
-        ("Nodes", str(detail.node_count)),
-    ]
+    rows = _ib_cluster_base_rows(detail)
+    rows.append(("Nodes", str(detail.node_count)))
 
     ib_fabric = detail.ib_fabric
-    if ib_fabric and ib_fabric.fabric:
+    if detail.node_count == 0:
+        rows.append(("IB Fabric", "— (no nodes)"))
+    elif ib_fabric and ib_fabric.fabric:
         finfo = ib_fabric.fabric
         fstate = finfo.state or "unknown"
         fstyle = _ib_fabric_state_style(fstate)
@@ -505,7 +503,8 @@ def ib_cluster_detail(detail) -> None:
 
         stdout_console.print()
         stdout_console.print(table)
-        info("Tip: SSH into any node with 'jl ssh <ID>'")
+        if any(node.status == "Running" for node in detail.nodes):
+            info("Tip: SSH into any node with 'jl ssh <ID>'")
     else:
         info(f"No nodes yet. Add nodes with: jl ib-cluster add-nodes {detail.cluster_id} --count 2")
 

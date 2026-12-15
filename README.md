@@ -237,7 +237,7 @@ with Client() as client:
 
 ### InfiniBand Clusters (multi-node GPU training)
 
-Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect live IB rail health, NCCL environment variables, and a ready-to-use hostfile.
+Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect IB rail status, NCCL environment variables, and a ready-to-use hostfile.
 
 ```bash
 jl ib-cluster fabrics                                              # Free whole nodes per fabric
@@ -255,15 +255,23 @@ from jarvislabs import Client
 
 with Client() as client:
     fabrics = client.ib_clusters.fabrics("IN2", gpu_type="H200")
-    cluster = client.ib_clusters.create(name="train1", region="IN2", fabric=fabrics[0].fabric)
+    fabric = next((f.fabric for f in fabrics if f.available_nodes.get("H200", 0) >= 2), None)
+    if not fabric:
+        raise RuntimeError("No fabric currently has 2 free H200 nodes")
+
+    cluster = client.ib_clusters.create(name="train1", region="IN2", fabric=fabric)
     quote = client.ib_clusters.quote_nodes(cluster.cluster_id, count=2)
     launched = client.ib_clusters.add_nodes(cluster.cluster_id, count=2)
     detail = client.ib_clusters.wait_for_nodes(
         cluster.cluster_id,
         [node.machine_id for node in launched.nodes],
-        region=launched.region,
     )
     print(detail.hostfile_text)
+
+    # Clean up: remove every node, wait until get() shows 0 nodes, then delete the cluster
+    for node in launched.nodes:
+        client.ib_clusters.remove_node(cluster.cluster_id, node.machine_id)
+    # client.ib_clusters.delete(cluster.cluster_id)
 ```
 
 ## Development

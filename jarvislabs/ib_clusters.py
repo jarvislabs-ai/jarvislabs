@@ -1,12 +1,13 @@
 """InfiniBand cluster resource — multi-node GPU clusters pinned to one IB fabric.
 
 list() reads across all regions from the default backend; every region-scoped
-call (fabrics, create, get, quote, add/remove nodes, delete) routes to the
-cluster's own region backend.
+call (fabrics, create, get, quote, add/remove nodes, delete) resolves the
+cluster's own region from list() and routes to that region's backend.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -25,38 +26,69 @@ from jarvislabs.models import (
     IBCluster,
     IBClusterAddNodesResult,
     IBClusterDetail,
-    IBClusterLaunchedNode,
     IBClusterNodesQuote,
     StatusResponse,
 )
-from jarvislabs.regions import normalize_region, region_base_url
+from jarvislabs.regions import normalize_region, region_base_url, region_code
 from jarvislabs.responses import _backend_msg, _declared_failure
 
 if TYPE_CHECKING:
     from jarvislabs.transport import Transport
 
+_NAME_RE = re.compile(r"[a-zA-Z0-9 _-]+\Z")
+_CLUSTER_NAME_MAX_LEN = 40
+_NODE_NAME_MAX_LEN = 50
 _TERMINAL_NON_RUNNING_STATUSES = frozenset({"Paused", "Stopped", "Destroying", "Restarted", "Resumed"})
 _MAX_NODE_POLL_RETRIES = 5
 
 
-def _validate_cluster_name(name: str) -> str:
+def validate_ib_region(region: str) -> str:
+    """Validate and normalize a region for InfiniBand clusters."""
+    internal_region = normalize_region(region)
+    if internal_region is None:
+        supported = ", ".join(region_code(r) or r for r in IB_CLUSTER_REGIONS)
+        raise ValidationError(f"Region is required. Supported InfiniBand regions: {supported}.")
+    if internal_region not in IB_CLUSTER_REGIONS:
+        supported = ", ".join(region_code(r) or r for r in IB_CLUSTER_REGIONS)
+        raise ValidationError(
+            f"Region {region_code(internal_region)} does not support InfiniBand clusters. "
+            f"Supported regions: {supported}."
+        )
+    return internal_region
+
+
+def validate_cluster_name(name: str) -> str:
     cleaned = name.strip()
     if not cleaned:
         raise ValidationError("Cluster name cannot be empty.")
-    if len(cleaned) > 40:
-        raise ValidationError("Cluster name must be 40 characters or fewer.")
+    if len(cleaned) > _CLUSTER_NAME_MAX_LEN:
+        raise ValidationError(f"Cluster name must be {_CLUSTER_NAME_MAX_LEN} characters or fewer.")
+    if not _NAME_RE.fullmatch(cleaned):
+        raise ValidationError(
+            f"Cluster name contains unsupported characters: {cleaned!r}. "
+            "Only letters, numbers, spaces, hyphens, and underscores are allowed."
+        )
     return cleaned
 
 
-def _validate_node_request(count: int, storage: int, name: str | None = None) -> None:
+def validate_node_request(count: int, storage: int, name: str | None = None) -> None:
     if not 1 <= count <= CLUSTER_MAX_NODES_PER_ADD:
         raise ValidationError(f"Node count must be between 1 and {CLUSTER_MAX_NODES_PER_ADD}.")
     if storage < CLUSTER_MIN_NODE_STORAGE_GB:
         raise ValidationError(
             f"Cluster nodes require at least {CLUSTER_MIN_NODE_STORAGE_GB}GB storage (got {storage}GB)."
         )
-    if count > 1 and name and name.strip():
-        raise ValidationError("A custom node name can only be used when adding 1 node.")
+    if name is not None and name.strip():
+        cleaned = name.strip()
+        if count > 1:
+            raise ValidationError("A custom node name can only be used when adding 1 node.")
+        if len(cleaned) > _NODE_NAME_MAX_LEN:
+            raise ValidationError(f"Node name must be {_NODE_NAME_MAX_LEN} characters or fewer.")
+        if not _NAME_RE.fullmatch(cleaned):
+            raise ValidationError(
+                f"Node name contains unsupported characters: {cleaned!r}. "
+                "Only letters, numbers, spaces, hyphens, and underscores are allowed."
+            )
 
 
 class IBClusters:
@@ -80,9 +112,7 @@ class IBClusters:
         scan; non-400 errors surface so outages are not hidden.
         """
         if region is not None:
-            internal_region = normalize_region(region)
-            if internal_region is None:
-                raise ValidationError("Region cannot be blank (e.g. 'IN1' or 'IN2').")
+            internal_region = validate_ib_region(region)
             return self._fetch_region_fabrics(internal_region, gpu_type=gpu_type)
 
         results: list[FabricCapacity] = []
@@ -95,20 +125,15 @@ class IBClusters:
                 raise
         return results
 
-    def get(self, cluster_id: str, *, region: str | None = None) -> IBClusterDetail:
+    def get(self, cluster_id: str) -> IBClusterDetail:
         """Fetch cluster metadata, member nodes, and the IB fabric card."""
-        resolved_region = self._resolve_region(cluster_id, region)
-        resp = self._t.request("GET", f"cluster/{cluster_id}", base_url=region_base_url(resolved_region))
-        if not isinstance(resp, dict) or "cluster_id" not in resp:
-            raise APIError(0, f"Failed to fetch IB cluster: {_backend_msg(resp)}")
-        return IBClusterDetail(**resp)
+        cluster = self._find_cluster(cluster_id)
+        return self._fetch_detail(cluster_id, cluster.region)
 
     def create(self, name: str, region: str, fabric: str, *, fs_id: int | None = None) -> IBCluster:
         """Create an empty InfiniBand cluster pinned to one fabric."""
-        cleaned_name = _validate_cluster_name(name)
-        internal_region = normalize_region(region)
-        if internal_region is None:
-            raise ValidationError("IB cluster creation requires a region (e.g. 'IN1' or 'IN2').")
+        cleaned_name = validate_cluster_name(name)
+        internal_region = validate_ib_region(region)
         cleaned_fabric = fabric.strip()
         if not cleaned_fabric:
             raise ValidationError(
@@ -134,33 +159,40 @@ class IBClusters:
         return IBCluster(**resp)
 
     def resolve_node_gpu_type(self, cluster: IBCluster, gpu_type: str | None = None) -> str:
-        """Determine the GPU type to send when quoting or adding nodes.
+        """Determine or normalize the GPU type for quoting or adding nodes.
 
-        Uses ``gpu_type`` verbatim if supplied; otherwise infers from existing
-        nodes or the cluster's homogeneous fabric. Raises ValidationError when
-        the GPU type cannot be determined instead of guessing.
+        When ``gpu_type`` is supplied, matches casing against the cluster's
+        fabric capacity keys (or uppercases as fallback so e.g. ``h200`` becomes
+        ``H200``). When omitted, infers from existing nodes or the cluster's
+        homogeneous fabric; raises ValidationError when still indeterminable.
         """
-        if gpu_type and gpu_type.strip():
-            return gpu_type.strip()
-        if isinstance(cluster, IBClusterDetail):
-            for node in cluster.nodes:
-                if node.gpu_type:
-                    return node.gpu_type
+        fabric_keys: list[str] = []
         if cluster.fabric:
-            try:
-                for row in self._fetch_region_fabrics(cluster.region):
-                    if row.fabric == cluster.fabric and len(row.available_nodes) == 1:
-                        return next(iter(row.available_nodes))
-            except APIError:
-                pass
-        if not isinstance(cluster, IBClusterDetail):
-            detail = self.get(cluster.cluster_id, region=cluster.region)
-            for node in detail.nodes:
-                if node.gpu_type:
-                    return node.gpu_type
+            for row in self._fetch_region_fabrics(cluster.region):
+                if row.fabric == cluster.fabric:
+                    fabric_keys = list(row.available_nodes)
+                    break
+
+        if gpu_type and gpu_type.strip():
+            raw = gpu_type.strip()
+            for key in fabric_keys:
+                if key.lower() == raw.lower():
+                    return key
+            return raw.upper()
+
+        if len(fabric_keys) == 1:
+            return fabric_keys[0]
+
+        detail = (
+            cluster if isinstance(cluster, IBClusterDetail) else self._fetch_detail(cluster.cluster_id, cluster.region)
+        )
+        for node in detail.nodes:
+            if node.gpu_type:
+                return node.gpu_type
+
         raise ValidationError(
             f"Could not determine the GPU type for IB cluster {cluster.cluster_id}. "
-            "Pass --gpu explicitly (e.g. --gpu H200 or --gpu H100)."
+            "Specify gpu_type explicitly (e.g. 'H200' or 'H100')."
         )
 
     def quote_nodes(
@@ -172,11 +204,11 @@ class IBClusters:
         gpu_type: str | None = None,
         vpc_id: str | None = None,
         fs_id: int | None = None,
-        region: str | None = None,
     ) -> IBClusterNodesQuote:
         """Quote the price of adding ``count`` nodes without reserving capacity."""
-        _validate_node_request(count, storage)
-        resolved_region, resolved_gpu = self._resolve_node_target(cluster_id, region=region, gpu_type=gpu_type)
+        validate_node_request(count, storage)
+        cluster = self._find_cluster(cluster_id)
+        resolved_gpu = self.resolve_node_gpu_type(cluster, gpu_type)
         payload = _build_node_payload(
             count=count,
             storage=storage,
@@ -188,11 +220,11 @@ class IBClusters:
             "POST",
             f"cluster/{cluster_id}/nodes/quote",
             json=payload,
-            base_url=region_base_url(resolved_region),
+            base_url=region_base_url(cluster.region),
         )
         if not isinstance(resp, dict) or "total" not in resp:
             raise APIError(0, f"Failed to quote IB cluster nodes: {_backend_msg(resp)}")
-        return IBClusterNodesQuote(**resp)
+        return IBClusterNodesQuote(**{**resp, "gpu_type": resolved_gpu})
 
     def add_nodes(
         self,
@@ -204,7 +236,6 @@ class IBClusters:
         name: str | None = None,
         vpc_id: str | None = None,
         fs_id: int | None = None,
-        region: str | None = None,
     ) -> IBClusterAddNodesResult:
         """Reserve and start launching ``count`` whole-node VMs in the cluster.
 
@@ -212,8 +243,9 @@ class IBClusters:
         fit), then built in parallel. Call ``wait_for_nodes`` to wait until
         every node reaches Running.
         """
-        _validate_node_request(count, storage, name=name)
-        resolved_region, resolved_gpu = self._resolve_node_target(cluster_id, region=region, gpu_type=gpu_type)
+        validate_node_request(count, storage, name=name)
+        cluster = self._find_cluster(cluster_id)
+        resolved_gpu = self.resolve_node_gpu_type(cluster, gpu_type)
         payload = _build_node_payload(
             count=count,
             storage=storage,
@@ -226,25 +258,16 @@ class IBClusters:
             "POST",
             f"cluster/{cluster_id}/nodes",
             json=payload,
-            base_url=region_base_url(resolved_region),
+            base_url=region_base_url(cluster.region),
         )
         if not isinstance(resp, dict) or "machine_id" not in resp:
             raise APIError(0, f"Failed to add nodes to IB cluster: {_backend_msg(resp)}")
-        result = IBClusterAddNodesResult(**{**resp, "region": resolved_region})
-        if not result.nodes:
-            if result.count == 1:
-                result.nodes = [IBClusterLaunchedNode(machine_id=result.machine_id, name=result.name)]
-            else:
-                raise APIError(
-                    0,
-                    f"Incomplete launch response for IB cluster {cluster_id}: expected {result.count} nodes, got 0. "
-                    f"Check status with: jl ib-cluster get {cluster_id}",
-                )
-        elif len(result.nodes) != result.count:
+        result = IBClusterAddNodesResult(**{**resp, "region": cluster.region})
+        if len(result.nodes) != count:
             raise APIError(
                 0,
                 f"Incomplete launch response for IB cluster {cluster_id}: "
-                f"expected {result.count} nodes, got {len(result.nodes)}. "
+                f"expected {count} node(s), got {len(result.nodes)}. "
                 f"Check status with: jl ib-cluster get {cluster_id}",
             )
         return result
@@ -254,16 +277,15 @@ class IBClusters:
         cluster_id: str,
         machine_ids: list[int],
         *,
-        region: str | None = None,
         timeout: float = DEFAULT_POLL_TIMEOUT_S,
     ) -> IBClusterDetail:
         """Poll until every launched node reaches Running or fails, then verify against cluster detail."""
-        resolved_region = self._resolve_region(cluster_id, region)
+        cluster = self._find_cluster(cluster_id)
         requested_ids = list(dict.fromkeys(machine_ids))
         if not requested_ids:
-            return self.get(cluster_id, region=resolved_region)
+            return self._fetch_detail(cluster_id, cluster.region)
 
-        base_url = region_base_url(resolved_region)
+        base_url = region_base_url(cluster.region)
         pending = list(requested_ids)
         running: list[int] = []
         failed: dict[int, str] = {}
@@ -273,6 +295,8 @@ class IBClusters:
 
         while pending and time.monotonic() < deadline:
             for mid in list(pending):
+                if time.monotonic() >= deadline:
+                    break
                 try:
                     resp = self._t.request("GET", "misc/status", params={"machine_id": mid}, base_url=base_url)
                     status = StatusResponse(**resp)
@@ -304,7 +328,10 @@ class IBClusters:
                     failed[mid] = f"transitioned to {status.status} before becoming Running"
 
             if pending:
-                time.sleep(POLL_INTERVAL_S)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(POLL_INTERVAL_S, remaining))
 
         if failed or pending:
             parts: list[str] = []
@@ -318,10 +345,11 @@ class IBClusters:
                 parts.append(f"{len(running)} node(s) reached Running")
             raise APIError(
                 0,
-                f"IB cluster {cluster_id}: {'; '.join(parts)}. Check status with: jl ib-cluster get {cluster_id}",
+                f"IB cluster {cluster_id}: {'; '.join(parts)}. "
+                f"Nodes were already reserved and may be billing — check status with: jl ib-cluster get {cluster_id}",
             )
 
-        detail = self.get(cluster_id, region=resolved_region)
+        detail = self._fetch_detail(cluster_id, cluster.region)
         nodes_by_id = {node.machine_id: node for node in detail.nodes}
         not_running = [
             f"node {mid} ({nodes_by_id[mid].status if mid in nodes_by_id else 'missing'})"
@@ -336,14 +364,14 @@ class IBClusters:
             )
         return detail
 
-    def remove_node(self, cluster_id: str, machine_id: int, *, region: str | None = None) -> bool:
-        """Drain one node out of an IB cluster (permanently destroys the VM)."""
-        resolved_region = self._resolve_region(cluster_id, region)
+    def remove_node(self, cluster_id: str, machine_id: int) -> bool:
+        """Start draining/destroying one node out of an IB cluster."""
+        cluster = self._find_cluster(cluster_id)
         try:
             resp = self._t.request(
                 "DELETE",
                 f"cluster/{cluster_id}/nodes/{machine_id}",
-                base_url=region_base_url(resolved_region),
+                base_url=region_base_url(cluster.region),
             )
         except APIError as exc:
             # Destroying a multi-GPU IB VM can outlive proxy timeouts while the
@@ -361,15 +389,21 @@ class IBClusters:
             raise APIError(0, f"Failed to remove node {machine_id}: {_backend_msg(resp)}")
         return True
 
-    def delete(self, cluster_id: str, *, region: str | None = None) -> bool:
+    def delete(self, cluster_id: str) -> bool:
         """Delete an empty IB cluster. Remove all nodes first."""
-        resolved_region = self._resolve_region(cluster_id, region)
-        resp = self._t.request("DELETE", f"cluster/{cluster_id}", base_url=region_base_url(resolved_region))
+        cluster = self._find_cluster(cluster_id)
+        resp = self._t.request("DELETE", f"cluster/{cluster_id}", base_url=region_base_url(cluster.region))
         if _declared_failure(resp):
             raise APIError(0, f"Failed to delete IB cluster: {_backend_msg(resp)}")
         return True
 
     # ── Internals ────────────────────────────────────────────────────────────
+
+    def _fetch_detail(self, cluster_id: str, internal_region: str) -> IBClusterDetail:
+        resp = self._t.request("GET", f"cluster/{cluster_id}", base_url=region_base_url(internal_region))
+        if not isinstance(resp, dict) or "cluster_id" not in resp:
+            raise APIError(0, f"Failed to fetch IB cluster: {_backend_msg(resp)}")
+        return IBClusterDetail(**resp)
 
     def _fetch_region_fabrics(self, internal_region: str, *, gpu_type: str | None = None) -> list[FabricCapacity]:
         params: dict[str, str] = {"region": internal_region}
@@ -390,28 +424,6 @@ class IBClusters:
             if cluster.cluster_id == cluster_id:
                 return cluster
         raise NotFoundError(f"IB cluster {cluster_id} not found. Check the ID with: jl ib-cluster list")
-
-    def _resolve_region(self, cluster_id: str, region: str | None) -> str:
-        if region is not None:
-            normalized = normalize_region(region)
-            if normalized is None:
-                raise ValidationError("Region cannot be blank (e.g. 'IN1' or 'IN2').")
-            return normalized
-        return self._find_cluster(cluster_id).region
-
-    def _resolve_node_target(self, cluster_id: str, *, region: str | None, gpu_type: str | None) -> tuple[str, str]:
-        """Resolve (internal_region, gpu_type) for a node quote or launch."""
-        if region is not None:
-            resolved_region = normalize_region(region)
-            if resolved_region is None:
-                raise ValidationError("Region cannot be blank (e.g. 'IN1' or 'IN2').")
-            if gpu_type and gpu_type.strip():
-                return resolved_region, gpu_type.strip()
-            detail = self.get(cluster_id, region=resolved_region)
-            return resolved_region, self.resolve_node_gpu_type(detail, gpu_type)
-
-        cluster = self._find_cluster(cluster_id)
-        return cluster.region, self.resolve_node_gpu_type(cluster, gpu_type)
 
 
 def _build_node_payload(

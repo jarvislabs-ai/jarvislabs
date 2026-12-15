@@ -19,7 +19,7 @@ This guide explains how each part works. It does not list every flag. To see the
 
 **Pass every value on the command line.** If you leave out an ID, some commands open a list to pick from. Without `--yes`, actions first ask "yes or no". Both need a person at a terminal, so in an agent or a script the command fails or does nothing. Always pass the ID, and pass `--yes` for actions that you mean to do.
 
-**Do not block on long commands.** `jl create`, `jl resume` and `jl exec` wait until they finish. For long work, start a job with `jl run ... --json`, which returns at once. Create deployments with `--detach`, and read deployment logs with `--no-follow`.
+**Do not block on long commands.** `jl create`, `jl resume`, `jl exec` and `jl ib-cluster add-nodes` wait until they finish. For long work, start a job with `jl run ... --json`, which returns at once. Launch IB cluster nodes with `jl ib-cluster add-nodes ... --detach --yes --json`, create deployments with `--detach`, and read deployment logs with `--no-follow`.
 
 **When something fails, read the state first.** Use `jl get`, `jl run status`, `jl run logs`, `jl deploy get` or `jl deploy logs` before you change anything.
 
@@ -146,9 +146,12 @@ Things to know about InfiniBand clusters:
 
 - A fabric is homogeneous (one GPU type per fabric) and fixed for the cluster's life. Check `jl ib-cluster fabrics` first.
 - Every node needs an SSH key, at least 500GB of boot disk (`--storage`), and is always on-demand (not spot).
-- Adding multiple nodes (`--count 1` to `16`) is all-or-nothing placement. Pass `--detach` with `--json` to avoid blocking while nodes build.
+- Adding multiple nodes (`--count 1` to `16`) is all-or-nothing placement. Pass `--detach` with `--json` to avoid blocking while nodes build. Always save the returned `machine_id`s: if a node fails during boot, it disappears from `jl ib-cluster get` and `jl list`, while healthy sibling nodes keep billing. Verify every saved ID reached `Running` (and check `hostfile` slots) before retrying.
+- If a waited `add-nodes --yes --json` fails after reservation, the error JSON includes `"reserved": true` and `launched_nodes` — inspect `jl ib-cluster get <cluster_id>` before retrying so you do not launch a duplicate batch.
 - The first node's VPC (`--vpc-id`, or the region's default VPC) becomes the cluster's VPC for every later node. An optional `--fs-id` on create mounts a shared filesystem at `/home/jl_fs` on every node.
-- Remove every node before deleting the cluster. Deleting a cluster keeps its VPC and shared filesystem.
+- `jl ssh <machine_id>`, `jl exec <machine_id>`, `jl upload <machine_id>`, and `jl download <machine_id>` work directly on cluster node IDs. Export the `nccl_env` variables from `jl ib-cluster get <cluster_id>` (or `jl ib-cluster hostfile <cluster_id> --json`) before running multi-node NCCL jobs.
+- `jl ib-cluster hostfile <cluster_id>` exits with code 1 in plain mode when no nodes are Running (preventing an empty file on `> hostfile`), while `--json` exits 0 with `"hostfile": []`.
+- `jl ib-cluster remove-node` starts teardown asynchronously — wait until `jl ib-cluster get <cluster_id>` shows 0 nodes before calling `jl ib-cluster delete`. Deleting a cluster keeps its VPC and shared filesystem.
 
 ## Running jobs with `jl run`
 
@@ -305,4 +308,4 @@ Before you end a task, find everything that you created and that still costs mon
 - `jl deploy list --json` shows deployments.
 - `jl filesystem list --json` shows filesystems.
 
-Then clean up what you created, or tell the user exactly what is still running. If the account belongs to a team, `jl list` can show instances of other team members. Touch only what you created. `jl destroy`, `jl filesystem remove` and `jl deploy delete` cannot be undone, so ask the user first if the data might matter.
+Then clean up what you created, or tell the user exactly what is still running. If the account belongs to a team, `jl list` can show instances of other team members. Touch only what you created. `jl destroy`, `jl ib-cluster remove-node`, `jl filesystem remove` and `jl deploy delete` cannot be undone, so ask the user first if the data might matter.

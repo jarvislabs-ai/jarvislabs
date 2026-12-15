@@ -1,11 +1,12 @@
 """InfiniBand GPU cluster commands — `jl ib-cluster`.
 
-Thin wrapper over ``client.ib_clusters``: parse flags, fetch live quotes before
-confirming node launches, call the SDK, and render output.
+Thin wrapper over ``client.ib_clusters``: validate inputs before prompting,
+fetch live quotes before confirming node launches, call the SDK, and render output.
 """
 
 from __future__ import annotations
 
+import sys
 from typing import Annotated
 
 import typer
@@ -13,6 +14,8 @@ import typer
 from jarvislabs.cli import options as cli_options, render, state
 from jarvislabs.cli.app import app, get_client
 from jarvislabs.constants import CLUSTER_MAX_NODES_PER_ADD, CLUSTER_MIN_NODE_STORAGE_GB
+from jarvislabs.exceptions import JarvislabsError, ValidationError
+from jarvislabs.ib_clusters import validate_cluster_name, validate_ib_region, validate_node_request
 
 ib_cluster_app = typer.Typer(
     name="ib-cluster",
@@ -31,18 +34,12 @@ ib_cluster_app = typer.Typer(
 )
 app.add_typer(ib_cluster_app, rich_help_panel="Infrastructure")
 
-RegionHintOption = Annotated[
-    str | None, typer.Option("--region", help="Cluster region (IN1 or IN2). Skips the cross-region lookup.")
-]
 
-
-def _validate_node_flags(count: int, storage: int, name: str | None = None) -> None:
-    if not 1 <= count <= CLUSTER_MAX_NODES_PER_ADD:
-        render.die(f"--count must be between 1 and {CLUSTER_MAX_NODES_PER_ADD}.")
-    if storage < CLUSTER_MIN_NODE_STORAGE_GB:
-        render.die(f"Cluster nodes require at least {CLUSTER_MIN_NODE_STORAGE_GB}GB storage (got {storage}GB).")
-    if count > 1 and name and name.strip():
-        render.die("--name can only be used when adding 1 node.")
+def _validate_or_die(fn, *args, **kwargs) -> None:
+    try:
+        fn(*args, **kwargs)
+    except ValidationError as exc:
+        render.die(str(exc))
 
 
 @ib_cluster_app.command("fabrics")
@@ -56,6 +53,8 @@ def ib_cluster_fabrics(
 ) -> None:
     """Show InfiniBand fabrics and free whole-node capacity."""
     cli_options.apply_command_options(json_output=json_output)
+    if region is not None:
+        _validate_or_die(validate_ib_region, region)
     client = get_client()
     with render.spinner("Fetching InfiniBand fabrics..."):
         fabrics = client.ib_clusters.fabrics(region=region, gpu_type=gpu)
@@ -87,14 +86,13 @@ def ib_cluster_list(
 @ib_cluster_app.command("get")
 def ib_cluster_get(
     cluster_id: Annotated[str, typer.Argument(help="IB cluster ID.")],
-    region: RegionHintOption = None,
     json_output: cli_options.JsonOption = False,
 ) -> None:
-    """Show cluster details, nodes, IB fabric health, NCCL env, and hostfile."""
+    """Show cluster details, nodes, IB rail status, NCCL env, and hostfile."""
     cli_options.apply_command_options(json_output=json_output)
     client = get_client()
     with render.spinner("Fetching IB cluster..."):
-        detail = client.ib_clusters.get(cluster_id, region=region)
+        detail = client.ib_clusters.get(cluster_id)
 
     if state.json_output:
         render.print_json(detail)
@@ -106,14 +104,18 @@ def ib_cluster_get(
 @ib_cluster_app.command("hostfile")
 def ib_cluster_hostfile(
     cluster_id: Annotated[str, typer.Argument(help="IB cluster ID.")],
-    region: RegionHintOption = None,
     json_output: cli_options.JsonOption = False,
 ) -> None:
-    """Print the MPI/DeepSpeed hostfile for running IB nodes."""
+    """Print the MPI/DeepSpeed hostfile for running IB nodes.
+
+    Plain mode exits with code 1 when no IB nodes are running (so redirecting
+    `> hostfile` never writes an empty file). `--json` always exits 0 with
+    `"hostfile": []` when none are ready yet.
+    """
     cli_options.apply_command_options(json_output=json_output)
     client = get_client()
     with render.spinner("Fetching IB cluster hostfile..."):
-        detail = client.ib_clusters.get(cluster_id, region=region)
+        detail = client.ib_clusters.get(cluster_id)
 
     entries = (detail.ib_fabric.hostfile if detail.ib_fabric else None) or []
     nccl_env = (detail.ib_fabric.nccl_env if detail.ib_fabric else None) or {}
@@ -129,6 +131,12 @@ def ib_cluster_hostfile(
 
     if not entries:
         render.die(f"No running InfiniBand nodes available for hostfile in cluster {cluster_id}.")
+
+    if detail.node_count > len(entries):
+        omitted = detail.node_count - len(entries)
+        render.warning(
+            f"{omitted} of {detail.node_count} node(s) are not Running with active IB rails and were omitted."
+        )
 
     typer.echo(detail.hostfile_text)
 
@@ -146,8 +154,13 @@ def ib_cluster_create(
 ) -> None:
     """Create an empty InfiniBand cluster pinned to one fabric."""
     cli_options.apply_command_options(json_output=json_output, yes=yes)
+    _validate_or_die(validate_cluster_name, name)
+    _validate_or_die(validate_ib_region, region)
+    if not fabric.strip():
+        render.die("IB cluster creation requires a fabric. Check available fabrics with: jl ib-cluster fabrics")
+
     region_display = render.region_input_label(region)
-    details = [f"name={name!r}", f"region={region_display}", f"fabric={fabric}"]
+    details = [f"name={name.strip()!r}", f"region={region_display}", f"fabric={fabric.strip()}"]
     if fs_id is not None:
         details.append(f"fs_id={fs_id}")
     if not render.confirm(f"Create IB cluster ({', '.join(details)})?", skip=state.yes):
@@ -178,12 +191,11 @@ def ib_cluster_quote(
     ] = CLUSTER_MIN_NODE_STORAGE_GB,
     vpc_id: Annotated[str | None, typer.Option("--vpc-id", help="Optional VPC ID.")] = None,
     fs_id: Annotated[int | None, typer.Option("--fs-id", help="Optional filesystem ID.")] = None,
-    region: RegionHintOption = None,
     json_output: cli_options.JsonOption = False,
 ) -> None:
     """Quote the price of adding nodes to an IB cluster without reserving capacity."""
     cli_options.apply_command_options(json_output=json_output)
-    _validate_node_flags(count, storage)
+    _validate_or_die(validate_node_request, count, storage)
     client = get_client()
     with render.spinner("Fetching price quote..."):
         quote = client.ib_clusters.quote_nodes(
@@ -193,14 +205,13 @@ def ib_cluster_quote(
             gpu_type=gpu,
             vpc_id=vpc_id,
             fs_id=fs_id,
-            region=region,
         )
 
     if state.json_output:
         render.print_json(quote)
         return
 
-    render.ib_cluster_quote(cluster_id, quote, gpu_type=gpu, storage=storage)
+    render.ib_cluster_quote(cluster_id, quote, gpu_type=quote.gpu_type or gpu, storage=storage)
 
 
 @ib_cluster_app.command("add-nodes")
@@ -224,7 +235,6 @@ def ib_cluster_add_nodes(
         int | None,
         typer.Option("--fs-id", help="Filesystem ID to mount at /home/jl_fs (defaults to the cluster's filesystem)."),
     ] = None,
-    region: RegionHintOption = None,
     detach: Annotated[
         bool, typer.Option("--detach", help="Return right after reserving nodes instead of waiting until Running.")
     ] = False,
@@ -233,19 +243,17 @@ def ib_cluster_add_nodes(
 ) -> None:
     """Add one or more whole-node IB VMs to a cluster (all-or-nothing placement)."""
     cli_options.apply_command_options(json_output=json_output, yes=yes)
-    _validate_node_flags(count, storage, name=name)
+    _validate_or_die(validate_node_request, count, storage, name=name)
 
     if not state.yes and state.json_output:
         render.die("--json requires --yes")
 
     client = get_client()
-    resolved_region = region
     resolved_gpu = gpu
 
     if not state.yes:
         with render.spinner("Fetching cluster and price quote..."):
-            cluster = client.ib_clusters.get(cluster_id, region=region)
-            resolved_region = cluster.region
+            cluster = client.ib_clusters.get(cluster_id)
             resolved_gpu = client.ib_clusters.resolve_node_gpu_type(cluster, gpu)
             quote = client.ib_clusters.quote_nodes(
                 cluster_id,
@@ -254,13 +262,16 @@ def ib_cluster_add_nodes(
                 gpu_type=resolved_gpu,
                 vpc_id=vpc_id,
                 fs_id=fs_id,
-                region=resolved_region,
             )
 
         noun = "node" if count == 1 else "nodes"
-        details = [f"storage={storage}GB/node", f"est. {render.format_cluster_quote(quote)}"]
+        details = [
+            f"region={render.region_label(cluster.region)}",
+            f"storage={storage}GB/node",
+            f"est. {render.format_cluster_quote(quote)}",
+        ]
         if name:
-            details.append(f"name={name!r}")
+            details.append(f"name={name.strip()!r}")
         if vpc_id:
             details.append(f"vpc={vpc_id}")
         if fs_id is not None:
@@ -278,7 +289,6 @@ def ib_cluster_add_nodes(
             name=name,
             vpc_id=vpc_id,
             fs_id=fs_id,
-            region=resolved_region,
         )
 
     launched_ids = [node.machine_id for node in result.nodes]
@@ -301,16 +311,34 @@ def ib_cluster_add_nodes(
     )
     try:
         with render.spinner(f"Waiting for {result.count} node(s) to reach Running..."):
-            detail = client.ib_clusters.wait_for_nodes(cluster_id, launched_ids, region=result.region)
+            detail = client.ib_clusters.wait_for_nodes(cluster_id, launched_ids)
     except KeyboardInterrupt:
         if state.json_output:
             render.print_json(result)
         else:
             render.info(f"Stopped waiting. The nodes are still building.\n{next_step}")
         raise typer.Exit() from None
+    except JarvislabsError as exc:
+        if state.json_output:
+            render.print_json(
+                {
+                    "error": str(exc),
+                    "reserved": True,
+                    "cluster_id": cluster_id,
+                    "region": render.region_label(result.region),
+                    "launched_nodes": result.nodes,
+                }
+            )
+            sys.exit(1)
+        render.error(str(exc))
+        render.warning(
+            f"Reserved node IDs: {', '.join(str(mid) for mid in launched_ids)} — "
+            f"inspect with 'jl ib-cluster get {cluster_id}' before retrying."
+        )
+        sys.exit(1)
 
     if state.json_output:
-        render.print_json(detail)
+        render.print_json({**detail.model_dump(), "launched_nodes": result.nodes})
         return
 
     noun = "node is" if result.count == 1 else "nodes are"
@@ -322,7 +350,6 @@ def ib_cluster_add_nodes(
 def ib_cluster_remove_node(
     cluster_id: Annotated[str, typer.Argument(help="IB cluster ID.")],
     machine_id: Annotated[int, typer.Argument(help="Node machine ID to remove.")],
-    region: RegionHintOption = None,
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
@@ -336,19 +363,19 @@ def ib_cluster_remove_node(
 
     client = get_client()
     with render.spinner(f"Removing node {machine_id} from IB cluster {cluster_id}..."):
-        client.ib_clusters.remove_node(cluster_id, machine_id, region=region)
+        client.ib_clusters.remove_node(cluster_id, machine_id)
 
     if state.json_output:
-        render.print_json({"success": True, "cluster_id": cluster_id, "machine_id": machine_id})
+        render.print_json({"success": True, "cluster_id": cluster_id, "machine_id": machine_id, "status": "destroying"})
         return
 
-    render.success(f"Node {machine_id} removed from IB cluster {cluster_id}.")
+    render.success(f"Removal started for node {machine_id} in IB cluster {cluster_id}.")
+    render.info(f"Wait until 'jl ib-cluster get {cluster_id}' shows 0 nodes before deleting the cluster.")
 
 
 @ib_cluster_app.command("delete")
 def ib_cluster_delete(
     cluster_id: Annotated[str, typer.Argument(help="IB cluster ID to delete.")],
-    region: RegionHintOption = None,
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
@@ -362,7 +389,7 @@ def ib_cluster_delete(
 
     client = get_client()
     with render.spinner(f"Deleting IB cluster {cluster_id}..."):
-        client.ib_clusters.delete(cluster_id, region=region)
+        client.ib_clusters.delete(cluster_id)
 
     if state.json_output:
         render.print_json({"success": True, "cluster_id": cluster_id})
