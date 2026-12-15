@@ -1,8 +1,8 @@
 """InfiniBand cluster resource — multi-node GPU clusters pinned to one IB fabric.
 
-list() reads across all regions from the default backend; every region-scoped
-call (fabrics, create, get, quote, add/remove nodes, delete) resolves the
-cluster's own region from list() and routes to that region's backend.
+list() returns clusters from every region in one call; region-scoped calls
+(fabrics, create, get, quote, add/remove nodes, delete) route to the
+cluster's own region.
 """
 
 from __future__ import annotations
@@ -107,9 +107,7 @@ class IBClusters:
     def fabrics(self, region: str | None = None, *, gpu_type: str | None = None) -> list[FabricCapacity]:
         """List InfiniBand fabrics and their free whole-node capacity.
 
-        When ``region`` is omitted, queries all IB-enabled regions. Regions
-        returning 400 (no IB configured) are skipped during the multi-region
-        scan; non-400 errors surface so outages are not hidden.
+        When ``region`` is omitted, queries all InfiniBand-enabled regions.
         """
         if region is not None:
             internal_region = validate_ib_region(region)
@@ -126,7 +124,7 @@ class IBClusters:
         return results
 
     def get(self, cluster_id: str) -> IBClusterDetail:
-        """Fetch cluster metadata, member nodes, and the IB fabric card."""
+        """Fetch cluster metadata, member nodes, and IB fabric details."""
         cluster = self._find_cluster(cluster_id)
         return self._fetch_detail(cluster_id, cluster.region)
 
@@ -239,9 +237,8 @@ class IBClusters:
     ) -> IBClusterAddNodesResult:
         """Reserve and start launching ``count`` whole-node VMs in the cluster.
 
-        All nodes are claimed atomically on the backend (409 if they don't all
-        fit), then built in parallel. Call ``wait_for_nodes`` to wait until
-        every node reaches Running.
+        Placement is all-or-nothing, then nodes are built in parallel. Call
+        ``wait_for_nodes`` to wait until every node reaches Running.
         """
         validate_node_request(count, storage, name=name)
         cluster = self._find_cluster(cluster_id)
@@ -374,9 +371,7 @@ class IBClusters:
                 base_url=region_base_url(cluster.region),
             )
         except APIError as exc:
-            # Destroying a multi-GPU IB VM can outlive proxy timeouts while the
-            # backend teardown is already underway. Only recover on transient
-            # 5xx / timeout errors — 4xx responses are real refusals.
+            # On transient 5xx / timeout errors, confirm whether removal is already underway.
             if exc.status_code in RETRY_STATUS_CODES | {0} and _wait_until_instance_destroying_or_missing(
                 self._t, machine_id
             ):

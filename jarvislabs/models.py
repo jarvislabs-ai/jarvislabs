@@ -155,7 +155,7 @@ class IBClusterNode(BaseModel):
 
 
 class IBFabricInfo(BaseModel):
-    """Live InfiniBand fabric health summary for a cluster."""
+    """InfiniBand fabric summary for a cluster."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -188,7 +188,7 @@ class IBHostfileEntry(BaseModel):
 
 
 class IBFabric(BaseModel):
-    """Customer-facing InfiniBand fabric card: health, NCCL env, and hostfile."""
+    """InfiniBand fabric details: rail status, NCCL env, and hostfile."""
 
     model_config = ConfigDict(extra="ignore")
 
@@ -202,7 +202,7 @@ class IBFabric(BaseModel):
 
 
 class IBClusterDetail(IBCluster):
-    """Full cluster detail: metadata, member nodes, and IB fabric card."""
+    """Full cluster detail: metadata, member nodes, and IB fabric details."""
 
     nodes: list[IBClusterNode] = Field(default_factory=list)
     node_count: int = 0
