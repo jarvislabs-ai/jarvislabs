@@ -69,7 +69,7 @@ Some options work only with some kinds. For example, `--template` and `--http-po
 - `spot_num_free_devices` is how many GPUs a spot instance can get. Spot is offered only in rows that have a `spot_price`.
 - `workload_type` is `"container"`, `"vm"`, or `null`, which means the row is for both.
 
-**Pick a region, or let the CLI pick.** Instance regions are `IN1`, `IN2` and `EU1`, and each region has different GPU types. If you leave out `--region`, the CLI prefers a region that has free GPUs of the type you asked for.
+**Pick a region, or let the CLI pick.** Instance regions are `IN1`, `IN2` and `IN3`, and each region has different GPU types. `IN3` has B200 GPUs, as VMs only (`--vm`). If you leave out `--region`, the CLI prefers a region that has free GPUs of the type you asked for.
 
 **Keep enough balance.** Creating or resuming an instance needs enough balance. When the balance runs out, JarvisLabs pauses running instances.
 
@@ -130,7 +130,7 @@ What a pause keeps:
 
 **Private networks** (`jl vpc`) connect VMs to each other over private IP addresses. They are for VMs only. Attach a VM with `--vpc-id` on create or resume.
 
-**InfiniBand clusters** (`jl ib-cluster`) group whole-node GPU VMs (e.g. 8x H200 or 8x H100) on one InfiniBand fabric and one VPC for multi-node training.
+**InfiniBand clusters** (`jl ib-cluster`) group whole-node GPU VMs (for example, 8x H200 or 8x B200) on one InfiniBand fabric and one VPC for multi-node training.
 
 ```bash
 jl ib-cluster fabrics --json                                          # free whole nodes per fabric
@@ -145,7 +145,7 @@ jl ib-cluster delete <cluster_id> --yes --json                        # delete a
 
 Things to know about InfiniBand clusters:
 
-- A fabric is homogeneous (one GPU type per fabric) and fixed for the cluster's life. Check `jl ib-cluster fabrics` first.
+- A fabric is homogeneous (one GPU type per fabric) and fixed for the cluster's life. Check `jl ib-cluster fabrics` first. For B200 nodes, use `jl ib-cluster fabrics --region IN3 --gpu B200` and choose a fabric from the results.
 - Every node needs an SSH key, at least 500GB of boot disk (`--storage`), and is always on-demand (not spot).
 - Adding multiple nodes (`--count 1` to `16`) is all-or-nothing placement. Pass `--detach` with `--json` to avoid blocking while nodes build. Always save the returned `machine_id`s: if a node fails during boot, it disappears from `jl ib-cluster get` and `jl list`, while healthy sibling nodes keep billing. Verify every saved ID reached `Running` (and check `hostfile` slots) before retrying.
 - If a waited `add-nodes --yes --json` fails after reservation, the error JSON includes `"reserved": true` and `launched_nodes` — inspect `jl ib-cluster get <cluster_id>` before retrying so you do not launch a duplicate batch.

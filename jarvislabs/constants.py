@@ -8,19 +8,19 @@ only this file needs updating.
 
 CHENNAI_REGION = "india-chennai-01"
 INDIA_NOIDA_REGION = "india-noida-01"
-EUROPE_REGION = "europe-01"
+CHENNAI_02_REGION = "india-chennai-02"
 DEFAULT_REGION = INDIA_NOIDA_REGION
 
 REGION_URLS: dict[str, str] = {
     CHENNAI_REGION: "https://backendc.jarvislabs.net/",
     INDIA_NOIDA_REGION: "https://backendn.jarvislabs.net/",
-    EUROPE_REGION: "https://backendeu.jarvislabs.net/",
+    CHENNAI_02_REGION: "https://backendb.jarvislabs.net/",
 }
 
 REGION_DISPLAY_CODES: dict[str, str] = {
     CHENNAI_REGION: "IN1",
     INDIA_NOIDA_REGION: "IN2",
-    EUROPE_REGION: "EU1",
+    CHENNAI_02_REGION: "IN3",
 }
 
 REGION_CODE_TO_REGION: dict[str, str] = {code.lower(): region for region, code in REGION_DISPLAY_CODES.items()}
@@ -28,13 +28,7 @@ REGION_CODE_TO_REGION: dict[str, str] = {code.lower(): region for region, code i
 # ── Region routing ──────────────────────────────────────────────────────────
 
 # Preferred order for auto-routing when user doesn't specify --region.
-# Shared GPUs prefer Noida, then Chennai, then Europe.
-REGION_PRIORITY: list[str] = [INDIA_NOIDA_REGION, CHENNAI_REGION, EUROPE_REGION]
-
-# ── Region constraints ────────────────────────────────────────────────────────
-
-EUROPE_GPU_TYPES: frozenset[str] = frozenset({"H100", "H200"})
-EUROPE_GPU_COUNTS: frozenset[int] = frozenset({1})
+REGION_PRIORITY: list[str] = [INDIA_NOIDA_REGION, CHENNAI_REGION, CHENNAI_02_REGION]
 
 # ── Timeouts & Polling ───────────────────────────────────────────────────────
 
@@ -78,7 +72,7 @@ DEPLOYMENT_TRANSIENT_STATUS: frozenset[int] = RETRY_STATUS_CODES | frozenset({0}
 
 # ── InfiniBand clusters ──────────────────────────────────────────────────────
 
-IB_CLUSTER_REGIONS: tuple[str, ...] = (INDIA_NOIDA_REGION, CHENNAI_REGION)
+IB_CLUSTER_REGIONS: tuple[str, ...] = (INDIA_NOIDA_REGION, CHENNAI_REGION, CHENNAI_02_REGION)
 CLUSTER_MIN_NODE_STORAGE_GB = 500
 CLUSTER_MAX_NODES_PER_ADD = 16
 

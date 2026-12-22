@@ -7,7 +7,7 @@ from unittest.mock import call, patch
 import pytest
 
 from jarvislabs.client import Client
-from jarvislabs.constants import CHENNAI_REGION, INDIA_NOIDA_REGION, REGION_URLS
+from jarvislabs.constants import CHENNAI_02_REGION, CHENNAI_REGION, INDIA_NOIDA_REGION, REGION_URLS
 from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
 from jarvislabs.ib_clusters import IBClusters
 from jarvislabs.models import IBCluster, IBClusterDetail, IBClusterNode
@@ -162,27 +162,32 @@ class TestIBClusterListAndGet:
         with pytest.raises(APIError, match="unexpected response"):
             IBClusters(mock_transport).list()
 
-    def test_fabrics_single_region_with_gpu_filter(self, mock_transport):
-        mock_transport.request.return_value = [{"fabric": "fabric-2", "available_nodes": {"H100": 4}}]
+    @pytest.mark.parametrize(
+        ("code", "region", "gpu"),
+        [("IN2", INDIA_NOIDA_REGION, "H100"), ("IN3", CHENNAI_02_REGION, "B200")],
+    )
+    def test_fabrics_single_region_with_gpu_filter(self, mock_transport, code, region, gpu):
+        mock_transport.request.return_value = [{"fabric": "fabric-2", "available_nodes": {gpu: 4}}]
 
-        fabrics = IBClusters(mock_transport).fabrics("IN2", gpu_type="H100")
+        fabrics = IBClusters(mock_transport).fabrics(code, gpu_type=gpu)
 
         mock_transport.request.assert_called_once_with(
             "GET",
             "cluster/fabrics",
-            params={"region": INDIA_NOIDA_REGION, "gpu_type": "H100"},
-            base_url=REGION_URLS[INDIA_NOIDA_REGION],
+            params={"region": region, "gpu_type": gpu},
+            base_url=REGION_URLS[region],
         )
         assert len(fabrics) == 1
         assert fabrics[0].fabric == "fabric-2"
-        assert fabrics[0].available_nodes == {"H100": 4}
-        assert fabrics[0].region == INDIA_NOIDA_REGION
-        assert fabrics[0].model_dump()["region"] == "IN2"
+        assert fabrics[0].available_nodes == {gpu: 4}
+        assert fabrics[0].region == region
+        assert fabrics[0].model_dump()["region"] == code
 
     def test_fabrics_scans_all_ib_regions_when_omitted(self, mock_transport):
         mock_transport.request.side_effect = [
             [{"fabric": "fabric-1", "available_nodes": {"H200": 2}}],
             APIError(400, "Region has no InfiniBand fabric"),
+            [{"fabric": "fabric-3", "available_nodes": {"B200": 2}}],
         ]
 
         fabrics = IBClusters(mock_transport).fabrics()
@@ -200,9 +205,15 @@ class TestIBClusterListAndGet:
                 params={"region": CHENNAI_REGION},
                 base_url=REGION_URLS[CHENNAI_REGION],
             ),
+            call(
+                "GET",
+                "cluster/fabrics",
+                params={"region": CHENNAI_02_REGION},
+                base_url=REGION_URLS[CHENNAI_02_REGION],
+            ),
         ]
-        assert len(fabrics) == 1
-        assert fabrics[0].region == INDIA_NOIDA_REGION
+        assert [f.region for f in fabrics] == [INDIA_NOIDA_REGION, CHENNAI_02_REGION]
+        assert fabrics[1].available_nodes == {"B200": 2}
 
     def test_fabrics_surfaces_non_400_outage_during_multi_region_scan(self, mock_transport):
         mock_transport.request.side_effect = [
@@ -212,11 +223,6 @@ class TestIBClusterListAndGet:
 
         with pytest.raises(APIError, match="service unavailable"):
             IBClusters(mock_transport).fabrics()
-
-    def test_fabrics_rejects_non_ib_region_with_display_codes(self, mock_transport):
-        with pytest.raises(ValidationError, match="Region EU1 does not support InfiniBand clusters"):
-            IBClusters(mock_transport).fabrics("EU1")
-        mock_transport.request.assert_not_called()
 
     def test_fabrics_rejects_blank_or_unknown_region(self, mock_transport):
         with pytest.raises(ValidationError, match="Region is required"):
@@ -251,18 +257,20 @@ class TestIBClusterListAndGet:
 
 
 class TestIBClusterCreate:
-    def test_create_routes_to_region_with_optional_fs_id(self, mock_transport):
-        mock_transport.request.return_value = _CLUSTER_NOIDA
+    @pytest.mark.parametrize(("code", "region"), [("IN2", INDIA_NOIDA_REGION), ("IN3", CHENNAI_02_REGION)])
+    def test_create_routes_to_region_with_optional_fs_id(self, mock_transport, code, region):
+        mock_transport.request.return_value = {**_CLUSTER_NOIDA, "region": region}
 
-        cluster = IBClusters(mock_transport).create(name="train1", region="IN2", fabric="fabric-1", fs_id=7)
+        cluster = IBClusters(mock_transport).create(name="train1", region=code, fabric="fabric-1", fs_id=7)
 
         mock_transport.request.assert_called_once_with(
             "POST",
             "cluster/create",
-            json={"name": "train1", "region": INDIA_NOIDA_REGION, "fabric": "fabric-1", "fs_id": 7},
-            base_url=REGION_URLS[INDIA_NOIDA_REGION],
+            json={"name": "train1", "region": region, "fabric": "fabric-1", "fs_id": 7},
+            base_url=REGION_URLS[region],
         )
         assert cluster.cluster_id == "cluster-aaaa1111"
+        assert cluster.model_dump()["region"] == code
 
     def test_create_omits_fs_id_when_unset(self, mock_transport):
         mock_transport.request.return_value = _CLUSTER_H100
@@ -287,8 +295,6 @@ class TestIBClusterCreate:
             mgr.create(name="train1", region="  ", fabric="fabric-1")
         with pytest.raises(ValidationError, match="Unknown region"):
             mgr.create(name="train1", region="mars-01", fabric="fabric-1")
-        with pytest.raises(ValidationError, match="does not support InfiniBand"):
-            mgr.create(name="train1", region="EU1", fabric="fabric-1")
         with pytest.raises(ValidationError, match="requires a fabric"):
             mgr.create(name="train1", region="IN2", fabric="  ")
         mock_transport.request.assert_not_called()

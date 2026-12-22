@@ -307,7 +307,7 @@ def _show_getting_started() -> None:
     instance_text.append("Create    ", style=_MUTED)
     instance_text.append("jl create --gpu A100\n", style="bold")
     instance_text.append("Create VM ", style=_MUTED)
-    instance_text.append("jl create --gpu A100-80GB --vm\n", style="bold")
+    instance_text.append("jl create --gpu H200 --vm\n", style="bold")
     instance_text.append("List      ", style=_MUTED)
     instance_text.append("jl list\n", style="bold")
     instance_text.append("Pause     ", style=_MUTED)

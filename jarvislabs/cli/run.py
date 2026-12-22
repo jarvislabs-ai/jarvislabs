@@ -22,6 +22,7 @@ from jarvislabs.cli.app import app, get_client
 from jarvislabs.cli.instance import default_upload_dest, remote_home, resolve_vm_template
 from jarvislabs.constants import DEFAULT_NUM_GPUS, DEFAULT_STORAGE_GB, DEFAULT_TEMPLATE
 from jarvislabs.exceptions import JarvislabsError, SSHError
+from jarvislabs.regions import format_codes
 from jarvislabs.ssh import build_rsync_upload_command, build_scp_command, harden_ssh_parts, split_ssh_command
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ class RunCommandGroup(TyperGroup):
             "Key start options:\n"
             "  --on INTEGER           Run on an existing instance.\n"
             "  --gpu TEXT             Create a fresh instance with this GPU.\n"
+            f"  --region TEXT          Pin a fresh instance to a region ({format_codes()}).\n"
             "  --vm                   Create a VM instead of a container.\n"
             "  --http-ports TEXT      Expose comma-separated HTTP ports on a fresh instance.\n"
             "  --script TEXT          Script path inside a directory target.\n"
@@ -934,7 +936,7 @@ def run_start(
     on: Annotated[int | None, typer.Option("--on", help="Run on an existing instance.")] = None,
     gpu: Annotated[str | None, typer.Option("--gpu", "-g", help="Create a fresh instance with this GPU.")] = None,
     region: Annotated[
-        str | None, typer.Option("--region", help="Optional region pin for fresh instances (IN1, IN2, EU1).")
+        str | None, typer.Option("--region", help=f"Optional region pin for fresh instances ({format_codes()}).")
     ] = None,
     script: Annotated[
         str | None,
