@@ -8,14 +8,7 @@ import typer
 from jarvislabs.cli import options as cli_options, render, state, update
 from jarvislabs.cli.app import app, get_client
 from jarvislabs.config import load_config, save_config
-from jarvislabs.constants import EUROPE_GPU_TYPES, EUROPE_REGION, INDIA_NOIDA_REGION
-
-EUROPE_AVAILABILITY_NOTE = "EU1 H100/H200 launches are currently limited to 1 GPU."
-
-
-def _maybe_eu_note(gpus) -> None:
-    if any(gpu.region == EUROPE_REGION and gpu.gpu_type in EUROPE_GPU_TYPES for gpu in gpus):
-        render.info(EUROPE_AVAILABILITY_NOTE)
+from jarvislabs.constants import INDIA_NOIDA_REGION
 
 
 @app.command(rich_help_panel="Account")
@@ -89,7 +82,6 @@ def gpus(
         return
 
     render.gpu_table(availability, currency)
-    _maybe_eu_note(availability)
 
 
 @app.command(rich_help_panel="Resources")
@@ -111,7 +103,6 @@ def resources(
     render.gpu_table(gpus, currency, show_legend=False)
     render.cpu_vm_table(meta.cpu_meta, currency, show_legend=False)
     render.availability_legend()
-    _maybe_eu_note(gpus)
 
 
 @app.command(rich_help_panel="Resources")

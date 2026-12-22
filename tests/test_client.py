@@ -15,9 +15,9 @@ from jarvislabs.client import (
     SSHKeys,
 )
 from jarvislabs.constants import (
+    B200_REGION,
     CHENNAI_REGION,
     DEFAULT_REGION,
-    EUROPE_REGION,
     INDIA_NOIDA_REGION,
     REGION_URLS,
 )
@@ -26,7 +26,6 @@ from jarvislabs.instances import (
     _fetch_instances,
     _get_instance,
     _poll_until_running,
-    _validate_europe,
 )
 from jarvislabs.models import SSHKey, StatusResponse
 from jarvislabs.responses import _normalize_success
@@ -83,7 +82,7 @@ _DUMMY_KEY = SSHKey(ssh_key="ssh-ed25519 AAA", key_name="test", key_id="k1")
 
 
 class TestAccount:
-    def test_gpu_availability_keeps_active_regions_and_caps_eu_listing(self, mock_transport):
+    def test_gpu_availability_keeps_active_regions(self, mock_transport):
         mock_transport.request.return_value = {
             "server_meta": [
                 {"gpu_type": "A100", "region": "india-01", "num_free_devices": 8, "workload_type": "container"},
@@ -94,7 +93,7 @@ class TestAccount:
                     "workload_type": "container",
                 },
                 {"gpu_type": "L4", "region": "india-noida-01", "num_free_devices": 8, "workload_type": "container"},
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 2, "workload_type": "vm"},
+                {"gpu_type": "B200", "region": B200_REGION, "num_free_devices": 2, "workload_type": "vm"},
             ]
         }
 
@@ -103,9 +102,9 @@ class TestAccount:
         assert [(gpu.gpu_type, gpu.region) for gpu in availability] == [
             ("RTX-PRO6000", CHENNAI_REGION),
             ("L4", "india-noida-01"),
-            ("H100", "europe-01"),
+            ("B200", B200_REGION),
         ]
-        assert [gpu.num_free_devices for gpu in availability] == [4, 8, 1]
+        assert [gpu.num_free_devices for gpu in availability] == [4, 8, 2]
 
 
 # ── _normalize_success ───────────────────────────────────────────────────────
@@ -152,14 +151,11 @@ def test_normalize_success(data, expected):
         (None, None),
         ("IN1", "india-chennai-01"),
         ("IN2", "india-noida-01"),
-        ("EU1", "europe-01"),
         ("IN3", "india-chennai-02"),
         ("in3", "india-chennai-02"),
         ("india-chennai-02", "india-chennai-02"),
         ("in1", "india-chennai-01"),
         ("in2", "india-noida-01"),
-        ("eu1", "europe-01"),
-        ("Eu1", "europe-01"),
         ("india-chennai-01", "india-chennai-01"),
         ("india-noida-01", "india-noida-01"),
     ],
@@ -168,37 +164,10 @@ def test_normalize_region_input(region, expected):
     assert regions.normalize_region(region) == expected
 
 
-@pytest.mark.parametrize("region", ["XX9", "moon-01", "india-01"])
+@pytest.mark.parametrize("region", ["XX9", "moon-01", "india-01", "EU1", "europe-01"])
 def test_normalize_region_input_rejects_unknown(region):
     with pytest.raises(ValidationError, match="Unknown region"):
         regions.normalize_region(region)
-
-
-# ── _validate_europe ─────────────────────────────────────────────────────────
-
-
-class TestValidateEurope:
-    def test_valid_h100(self):
-        _validate_europe("H100", 1)
-
-    def test_valid_h200(self):
-        _validate_europe("H200", 1)
-
-    def test_invalid_gpu_uses_display_code(self):
-        with pytest.raises(ValidationError, match="EU1 supports only"):
-            _validate_europe("RTX5000", 1)
-
-    def test_invalid_count_uses_display_code(self):
-        with pytest.raises(ValidationError, match="EU1 supports"):
-            _validate_europe("H100", 2)
-
-    def test_invalid_count_4(self):
-        with pytest.raises(ValidationError, match="per instance"):
-            _validate_europe("H100", 4)
-
-    def test_invalid_count_8_now_rejected(self):
-        with pytest.raises(ValidationError, match="supports only 1 GPU per instance, got 8"):
-            _validate_europe("H100", 8)
 
 
 # ── _region_url ──────────────────────────────────────────────────────────────
@@ -209,10 +178,10 @@ class TestValidateEurope:
     [
         ("india-chennai-01", REGION_URLS["india-chennai-01"]),
         ("india-noida-01", REGION_URLS["india-noida-01"]),
-        ("europe-01", REGION_URLS["europe-01"]),
+        (B200_REGION, REGION_URLS[B200_REGION]),
         (None, REGION_URLS[DEFAULT_REGION]),
     ],
-    ids=["chennai", "noida", "europe", "none"],
+    ids=["chennai", "noida", "b200", "none"],
 )
 def test_region_url(region, expected):
     assert regions.region_base_url(region) == expected
@@ -230,7 +199,7 @@ class TestResolveRegion:
     # ── Fallback tests (API down) ───────────────────────────────────────────
 
     def test_fallback_h100_goes_to_in2(self, mock_transport):
-        """H100 exists in IN2 — fallback should be IN2, not EU."""
+        """H100 exists in IN2 — fallback should be IN2."""
         mock_transport.request.side_effect = Exception("network error")
         assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1) == INDIA_NOIDA_REGION
 
@@ -309,11 +278,11 @@ class TestResolveRegion:
         with pytest.raises(ValidationError, match="not available for container"):
             _resolve_region(mock_transport, gpu_type="B200", num_gpus=1)
 
-    def test_h100_prefers_in2_over_eu(self, mock_transport):
-        """Backend returns EU first, but priority sort should pick IN2."""
+    def test_h100_prefers_in2_over_in3(self, mock_transport):
+        """Backend returns IN3 first, but priority sort should pick IN2."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 4},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 4},
                 {"gpu_type": "H100", "region": "india-noida-01", "num_free_devices": 4},
             ]
         }
@@ -323,27 +292,27 @@ class TestResolveRegion:
         """8x H100 should still prefer IN2 when IN2 has capacity."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 8},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 8},
                 {"gpu_type": "H100", "region": "india-noida-01", "num_free_devices": 8},
             ]
         }
         assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=8) == "india-noida-01"
 
-    def test_h100_falls_to_eu_when_in2_full(self, mock_transport):
-        """IN2 has no capacity → should fall through to EU."""
+    def test_h100_falls_to_in3_when_in2_full(self, mock_transport):
+        """IN2 has no capacity → should fall through to IN3."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 8},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 8},
                 {"gpu_type": "H100", "region": "india-noida-01", "num_free_devices": 0},
             ]
         }
-        assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1) == "europe-01"
+        assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1) == "india-chennai-02"
 
     def test_on_demand_routing_uses_effective_capacity(self, mock_transport):
         """On-demand can use GPUs currently occupied by preemptible spot instances."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 1},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 1},
                 {
                     "gpu_type": "H100",
                     "region": "india-noida-01",
@@ -365,10 +334,10 @@ class TestResolveRegion:
                     "effective_num_free_devices": 8,
                     "spot_price": 0.29,
                 },
-                {"gpu_type": "L4", "region": "europe-01", "num_free_devices": 1, "spot_price": 0.35},
+                {"gpu_type": "L4", "region": "india-chennai-02", "num_free_devices": 1, "spot_price": 0.35},
             ]
         }
-        assert _resolve_region(mock_transport, gpu_type="L4", num_gpus=1, is_spot=True) == "europe-01"
+        assert _resolve_region(mock_transport, gpu_type="L4", num_gpus=1, is_spot=True) == "india-chennai-02"
 
     def test_spot_routing_uses_spot_capacity(self, mock_transport):
         """GPUs on spot-only hosts count for spot even when on-demand has none."""
@@ -383,7 +352,7 @@ class TestResolveRegion:
                 },
                 {
                     "gpu_type": "L4",
-                    "region": "europe-01",
+                    "region": "india-chennai-02",
                     "num_free_devices": 1,
                     "spot_num_free_devices": 0,
                     "spot_price": 0.35,
@@ -409,19 +378,19 @@ class TestResolveRegion:
             _resolve_region(mock_transport, gpu_type="H100", num_gpus=1, is_spot=True)
 
     def test_single_region_candidate(self, mock_transport):
-        """H200 only in EU — returns EU."""
+        """H200 only in IN3 — returns IN3."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H200", "region": "europe-01", "num_free_devices": 3},
+                {"gpu_type": "H200", "region": "india-chennai-02", "num_free_devices": 3},
             ]
         }
-        assert _resolve_region(mock_transport, gpu_type="H200", num_gpus=1) == "europe-01"
+        assert _resolve_region(mock_transport, gpu_type="H200", num_gpus=1) == "india-chennai-02"
 
     def test_all_full_returns_highest_priority(self, mock_transport):
         """No capacity anywhere → returns highest-priority region."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 0},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 0},
                 {"gpu_type": "H100", "region": "india-noida-01", "num_free_devices": 0},
             ]
         }
@@ -437,11 +406,11 @@ class TestResolveRegion:
         }
         assert _resolve_region(mock_transport, gpu_type="A100", num_gpus=1) == "india-noida-01"
 
-    def test_in1_preferred_over_eu(self, mock_transport):
-        """GPU in both IN1 and EU1 should pick IN1 after IN2."""
+    def test_in1_preferred_over_in3(self, mock_transport):
+        """GPU in both IN1 and IN3 should pick IN1 after IN2."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "A6000", "region": "europe-01", "num_free_devices": 4},
+                {"gpu_type": "A6000", "region": "india-chennai-02", "num_free_devices": 4},
                 {"gpu_type": "A6000", "region": "india-chennai-01", "num_free_devices": 4},
             ]
         }
@@ -470,7 +439,7 @@ class TestResolveRegion:
     def test_gpu_type_none(self, mock_transport):
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "num_free_devices": 5},
+                {"gpu_type": "H100", "region": "india-chennai-02", "num_free_devices": 5},
             ]
         }
         assert _resolve_region(mock_transport, gpu_type=None, num_gpus=1) == INDIA_NOIDA_REGION
@@ -551,14 +520,14 @@ class TestResolveRegion:
         assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1, template="vm") == "india-noida-01"
 
     def test_vm_picks_null_over_nothing(self, mock_transport):
-        """EU1 entry with workload_type=null (supports both) should serve VM routing."""
+        """IN3 entry with workload_type=null (supports both) should serve VM routing."""
         mock_transport.request.return_value = {
             "server_meta": [
-                {"gpu_type": "H100", "region": "europe-01", "workload_type": None, "num_free_devices": 4},
+                {"gpu_type": "H100", "region": "india-chennai-02", "workload_type": None, "num_free_devices": 4},
                 {"gpu_type": "H100", "region": "india-noida-01", "workload_type": "container", "num_free_devices": 8},
             ]
         }
-        assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1, template="vm") == "europe-01"
+        assert _resolve_region(mock_transport, gpu_type="H100", num_gpus=1, template="vm") == "india-chennai-02"
 
 
 # ── _poll_until_running ──────────────────────────────────────────────────────
@@ -598,14 +567,14 @@ class TestPollUntilRunning:
         ):
             _poll_until_running(mock_transport, machine_id=1, region="india-noida-01")
 
-    def test_europe_uses_same_timeout(self, mock_transport):
+    def test_in3_uses_same_timeout(self, mock_transport):
         mock_transport.request.return_value = {"status": "Creating", "error": None, "code": None}
         with (
             patch("jarvislabs.instances.time.monotonic", side_effect=[0, 500, 601]),
             patch("jarvislabs.instances.time.sleep"),
             pytest.raises(APIError, match=r"Timed out.*jl get 1"),
         ):
-            _poll_until_running(mock_transport, machine_id=1, region=EUROPE_REGION)
+            _poll_until_running(mock_transport, machine_id=1, region=B200_REGION)
 
     def test_transient_api_errors_tolerated(self, mock_transport):
         mock_transport.request.side_effect = [
@@ -1037,12 +1006,12 @@ class TestCreatePayload:
 
     @patch("jarvislabs.server_meta._check_gpu_in_region")
     def test_create_region_uses_generic_unavailable_message(self, mock_check, mock_transport):
-        mock_check.side_effect = ValidationError("RTX5000 is not available in EU1.")
+        mock_check.side_effect = ValidationError("RTX5000 is not available in IN3.")
 
-        with pytest.raises(ValidationError, match="RTX5000 is not available in EU1\\."):
+        with pytest.raises(ValidationError, match="RTX5000 is not available in IN3\\."):
             _validate_create_region(
                 mock_transport,
-                region="europe-01",
+                region="india-chennai-02",
                 template="pytorch",
                 gpu_type="RTX5000",
                 num_gpus=1,
@@ -1118,7 +1087,7 @@ class TestCreatePayload:
 
     @patch("jarvislabs.instances._get_instance")
     @patch("jarvislabs.instances._poll_until_running")
-    def test_europe_keeps_explicit_storage(self, _poll, mock_get, mock_transport):
+    def test_create_keeps_explicit_storage(self, _poll, mock_get, mock_transport):
         mock_transport.request.return_value = {"machine_id": 1}
         mock_get.return_value = MagicMock(machine_id=1)
 
@@ -1471,10 +1440,10 @@ class TestModelSerialization:
     def test_instance_region_is_display_code(self):
         from jarvislabs.models import Instance
 
-        inst = Instance(machine_id=1, status="Running", template="pytorch", region="europe-01")
+        inst = Instance(machine_id=1, status="Running", template="pytorch", region="india-chennai-02")
         dumped = inst.model_dump()
-        assert dumped["region"] == "EU1"
-        assert inst.region == "europe-01"
+        assert dumped["region"] == "IN3"
+        assert inst.region == "india-chennai-02"
 
     def test_instance_region_none_stays_none(self):
         from jarvislabs.models import Instance

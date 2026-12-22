@@ -184,7 +184,7 @@ def test_run_start_passes_region_to_client(monkeypatch):
         SimpleNamespace(args=["train.py"]),
         on=None,
         gpu="L4",
-        region="EU1",
+        region="IN3",
         script=None,
         vm=False,
         template="pytorch",
@@ -200,7 +200,7 @@ def test_run_start_passes_region_to_client(monkeypatch):
         follow=False,
     )
 
-    assert mock_client.instances.create.call_args.kwargs["region"] == "EU1"
+    assert mock_client.instances.create.call_args.kwargs["region"] == "IN3"
     assert mock_client.instances.create.call_args.kwargs["http_ports"] == "7860,8080"
 
 
@@ -242,7 +242,7 @@ def test_run_start_passes_spot_to_client(monkeypatch):
 def test_region_label_uses_ui_consistent_codes():
     assert render.region_label("india-chennai-01") == "IN1"
     assert render.region_label("india-noida-01") == "IN2"
-    assert render.region_label("europe-01") == "EU1"
+    assert render.region_label("india-chennai-02") == "IN3"
     assert render.region_label("future-01") == "future-01"
 
 

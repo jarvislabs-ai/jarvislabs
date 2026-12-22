@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from jarvislabs.constants import EUROPE_GPU_TYPES, EUROPE_REGION, REGION_URLS
+from jarvislabs.constants import REGION_URLS
 from jarvislabs.models import (
     Balance,
     ResourceMetrics,
@@ -47,7 +47,7 @@ class Account:
 
     def gpu_availability_from(self, meta: ServerMetaResponse) -> list[ServerMetaGPU]:
         """Build GPU availability rows from a server_meta response already in memory."""
-        return [_listing_gpu_view(gpu) for gpu in meta.server_meta if gpu.region in REGION_URLS]
+        return [gpu for gpu in meta.server_meta if gpu.region in REGION_URLS]
 
     def resources(self) -> ServerMetaResponse:
         """Fetch the backend resource catalog used by jl resources."""
@@ -58,9 +58,3 @@ class Account:
         """Return 'INR' or 'USD' based on user's payment location."""
         resp = self._t.request("GET", "misc/")
         return "INR" if _normalize_success(resp) else "USD"
-
-
-def _listing_gpu_view(gpu: ServerMetaGPU) -> ServerMetaGPU:
-    if gpu.region != EUROPE_REGION or gpu.gpu_type not in EUROPE_GPU_TYPES or gpu.num_free_devices <= 0:
-        return gpu
-    return gpu.model_copy(update={"num_free_devices": 1})

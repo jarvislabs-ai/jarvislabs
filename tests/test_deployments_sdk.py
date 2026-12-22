@@ -118,9 +118,9 @@ def test_wait_until_running_times_out_on_unknown_status(mock_transport):
         _deps(mock_transport).wait_until_running("dep1", region="IN2", timeout=0)
 
 
-def test_create_rejects_eu_region(mock_transport):
+def test_create_rejects_non_serverless_region(mock_transport):
     with pytest.raises(ValidationError):
-        _deps(mock_transport).create(**_create_kwargs(region="EU1"))
+        _deps(mock_transport).create(**_create_kwargs(region="IN3"))
 
 
 def test_create_no_id_raises(mock_transport):
@@ -694,7 +694,7 @@ def test_create_managed_sends_concurrent_when_set(mock_transport):
 
 def test_create_managed_invalid_region_raises_before_network(mock_transport):
     with pytest.raises(ValidationError):
-        _deps(mock_transport).create_managed("glm-5.2", **_create_managed_kwargs(region="EU1"))
+        _deps(mock_transport).create_managed("glm-5.2", **_create_managed_kwargs(region="IN3"))
     mock_transport.request.assert_not_called()
 
 

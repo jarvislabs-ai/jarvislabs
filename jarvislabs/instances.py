@@ -13,9 +13,6 @@ from jarvislabs.constants import (
     DEFAULT_REGION,
     DEFAULT_STORAGE_GB,
     DEFAULT_TEMPLATE,
-    EUROPE_GPU_COUNTS,
-    EUROPE_GPU_TYPES,
-    EUROPE_REGION,
     FETCH_RETRY_INTERVAL_S,
     POLL_INTERVAL_S,
     RETRY_STATUS_CODES,
@@ -66,14 +63,6 @@ def _resolve_vpc_region(transport: Transport, vpc_id: str, region: str | None) -
             "A VM and its VPC must be in the same region."
         )
     return vpc.region
-
-
-def _validate_europe(gpu_type: str, num_gpus: int) -> None:
-    label = region_code(EUROPE_REGION)
-    if gpu_type not in EUROPE_GPU_TYPES:
-        raise ValidationError(f"{label} supports only {sorted(EUROPE_GPU_TYPES)} GPUs, got {gpu_type}")
-    if num_gpus not in EUROPE_GPU_COUNTS:
-        raise ValidationError(f"{label} supports only 1 GPU per instance, got {num_gpus}")
 
 
 def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | None = None) -> None:
@@ -233,9 +222,6 @@ class Instances:
                 num_gpus=num_gpus,
                 is_spot=is_spot,
             )
-
-        if region == EUROPE_REGION:
-            _validate_europe(gpu_type, num_gpus)
 
         if template == "vm":
             self._require_ssh_key()
@@ -451,11 +437,6 @@ class Instances:
             )
         if is_vm:
             self._require_ssh_key()
-
-        effective_gpu = gpu_type or instance.gpu_type
-        effective_num = num_gpus or instance.num_gpus or 1
-        if region == EUROPE_REGION and effective_gpu:
-            _validate_europe(effective_gpu, effective_num)
 
         payload: dict = {
             "machine_id": machine_id,

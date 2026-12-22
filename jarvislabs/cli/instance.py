@@ -162,7 +162,7 @@ def instance_create(
     storage: Annotated[int, typer.Option("--storage", "-s", help="Storage in GB.")] = DEFAULT_STORAGE_GB,
     name: Annotated[str, typer.Option("--name", "-n", help="Instance name.")] = DEFAULT_INSTANCE_NAME,
     num_gpus: Annotated[int, typer.Option("--num-gpus", help="Number of GPUs.")] = DEFAULT_NUM_GPUS,
-    region: Annotated[str | None, typer.Option("--region", help="Optional region pin (IN1, IN2, IN3, EU1).")] = None,
+    region: Annotated[str | None, typer.Option("--region", help="Optional region pin (IN1, IN2, IN3).")] = None,
     http_ports: Annotated[
         str, typer.Option("--http-ports", help="Comma-separated HTTP ports to expose (e.g. 7860,8080).")
     ] = "",

@@ -171,7 +171,7 @@ def test_create_validates_before_prompting(monkeypatch):
     with pytest.raises(RuntimeError, match="unsupported characters"):
         ib_cluster.ib_cluster_create(name="train.1", region="IN2", fabric="fabric-1")
     with pytest.raises(RuntimeError, match="does not support InfiniBand"):
-        ib_cluster.ib_cluster_create(name="train1", region="EU1", fabric="fabric-1")
+        ib_cluster.ib_cluster_create(name="train1", region="IN3", fabric="fabric-1")
     with pytest.raises(RuntimeError, match="requires a fabric"):
         ib_cluster.ib_cluster_create(name="train1", region="IN2", fabric="   ")
     assert confirm_called is False

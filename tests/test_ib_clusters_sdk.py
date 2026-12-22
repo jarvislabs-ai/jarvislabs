@@ -214,8 +214,8 @@ class TestIBClusterListAndGet:
             IBClusters(mock_transport).fabrics()
 
     def test_fabrics_rejects_non_ib_region_with_display_codes(self, mock_transport):
-        with pytest.raises(ValidationError, match="Region EU1 does not support InfiniBand clusters"):
-            IBClusters(mock_transport).fabrics("EU1")
+        with pytest.raises(ValidationError, match="Region IN3 does not support InfiniBand clusters"):
+            IBClusters(mock_transport).fabrics("IN3")
         mock_transport.request.assert_not_called()
 
     def test_fabrics_rejects_blank_or_unknown_region(self, mock_transport):
@@ -288,7 +288,7 @@ class TestIBClusterCreate:
         with pytest.raises(ValidationError, match="Unknown region"):
             mgr.create(name="train1", region="mars-01", fabric="fabric-1")
         with pytest.raises(ValidationError, match="does not support InfiniBand"):
-            mgr.create(name="train1", region="EU1", fabric="fabric-1")
+            mgr.create(name="train1", region="IN3", fabric="fabric-1")
         with pytest.raises(ValidationError, match="requires a fabric"):
             mgr.create(name="train1", region="IN2", fabric="  ")
         mock_transport.request.assert_not_called()

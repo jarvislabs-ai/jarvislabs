@@ -24,7 +24,7 @@ from rich.text import Text
 from rich.theme import Theme
 
 from jarvislabs.cli import options as cli_options, state
-from jarvislabs.constants import EUROPE_REGION, MODELS_DEFAULT_MAX_TOKENS, REGION_CODE_TO_REGION, REGION_DISPLAY_CODES
+from jarvislabs.constants import MODELS_DEFAULT_MAX_TOKENS, REGION_CODE_TO_REGION, REGION_DISPLAY_CODES
 from jarvislabs.instances import is_cpu_vm
 from jarvislabs.regions import region_code
 
@@ -986,9 +986,6 @@ def gpu_table(gpus: list, currency: str = "USD", *, show_legend: bool = True) ->
 def _gpu_subtable(gpus: list, sym: str, title: str, *, show_spot: bool) -> None:
     available = [g for g in gpus if _on_demand_available(g)]
     unavailable = [g for g in gpus if not _on_demand_available(g)]
-    # EU is being phased out — sink its rows to the bottom of each group (stable otherwise).
-    available.sort(key=lambda g: g.region == EUROPE_REGION)
-    unavailable.sort(key=lambda g: g.region == EUROPE_REGION)
 
     table = _table(title=title)
     table.add_column("", no_wrap=True)
@@ -1227,7 +1224,7 @@ def _cost_cell(inst, sym: str) -> str:
 
 
 def region_label(region: str | None) -> str:
-    """Convert backend region IDs to short CLI labels like IN2 and EU1."""
+    """Convert backend region IDs to short CLI labels like IN2 and IN3."""
     if not region:
         return "—"
     return region_code(region)
