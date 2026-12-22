@@ -8,21 +8,21 @@ only this file needs updating.
 
 CHENNAI_REGION = "india-chennai-01"
 INDIA_NOIDA_REGION = "india-noida-01"
-CHENNAI_02_REGION = "india-chennai-02"  # IN3: B200 VMs, CPU VMs
+B200_REGION = "india-chennai-02"  # IN3: B200 VMs, CPU VMs
 EUROPE_REGION = "europe-01"
 DEFAULT_REGION = INDIA_NOIDA_REGION
 
 REGION_URLS: dict[str, str] = {
     CHENNAI_REGION: "https://backendc.jarvislabs.net/",
     INDIA_NOIDA_REGION: "https://backendn.jarvislabs.net/",
-    CHENNAI_02_REGION: "https://backendb.jarvislabs.net/",
+    B200_REGION: "https://backendb.jarvislabs.net/",
     EUROPE_REGION: "https://backendeu.jarvislabs.net/",
 }
 
 REGION_DISPLAY_CODES: dict[str, str] = {
     CHENNAI_REGION: "IN1",
     INDIA_NOIDA_REGION: "IN2",
-    CHENNAI_02_REGION: "IN3",
+    B200_REGION: "IN3",
     EUROPE_REGION: "EU1",
 }
 
@@ -31,8 +31,8 @@ REGION_CODE_TO_REGION: dict[str, str] = {code.lower(): region for region, code i
 # ── Region routing ──────────────────────────────────────────────────────────
 
 # Preferred order for auto-routing when user doesn't specify --region.
-# Shared GPUs prefer Noida, then Chennai, then Chennai-02 (IN3), then Europe.
-REGION_PRIORITY: list[str] = [INDIA_NOIDA_REGION, CHENNAI_REGION, CHENNAI_02_REGION, EUROPE_REGION]
+# Shared GPUs prefer Noida, then Chennai, then B200 (IN3), then Europe.
+REGION_PRIORITY: list[str] = [INDIA_NOIDA_REGION, CHENNAI_REGION, B200_REGION, EUROPE_REGION]
 
 # ── Region constraints ────────────────────────────────────────────────────────
 
