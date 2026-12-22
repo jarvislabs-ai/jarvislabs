@@ -69,7 +69,7 @@ Some options work only with some kinds. For example, `--template` and `--http-po
 - `spot_num_free_devices` is how many GPUs a spot instance can get. Spot is offered only in rows that have a `spot_price`.
 - `workload_type` is `"container"`, `"vm"`, or `null`, which means the row is for both.
 
-**Pick a region, or let the CLI pick.** Instance regions are `IN1`, `IN2` and `EU1`, and each region has different GPU types. If you leave out `--region`, the CLI prefers a region that has free GPUs of the type you asked for.
+**Pick a region, or let the CLI pick.** Instance regions are `IN1`, `IN2`, `IN3` and `EU1`, and each region has different GPU types. `IN3` has B200 GPUs, as VMs only (`--vm`). If you leave out `--region`, the CLI prefers a region that has free GPUs of the type you asked for.
 
 **Keep enough balance.** Creating or resuming an instance needs enough balance. When the balance runs out, JarvisLabs pauses running instances.
 

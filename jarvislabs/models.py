@@ -15,7 +15,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer
 
 from jarvislabs.regions import region_code
 
-# Region fields serialize their internal id to a display code (IN1/IN2/EU1) in
+# Region fields serialize their internal id to a display code (IN1/IN2/IN3/EU1) in
 # model dumps, while the attribute keeps the raw id. Two variants preserve each
 # field's required/optional contract.
 RegionCode = Annotated[str, PlainSerializer(region_code)]

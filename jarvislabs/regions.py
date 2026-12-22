@@ -25,7 +25,7 @@ def region_code(region: str | None) -> str | None:
 
 
 def format_codes() -> str:
-    """Valid region codes in product order: IN1, IN2, EU1."""
+    """Valid region codes in product order: IN1, IN2, IN3, EU1."""
     return ", ".join(region_code(region) for region in REGION_DISPLAY_CODES)
 
 

@@ -153,6 +153,9 @@ def test_normalize_success(data, expected):
         ("IN1", "india-chennai-01"),
         ("IN2", "india-noida-01"),
         ("EU1", "europe-01"),
+        ("IN3", "india-chennai-02"),
+        ("in3", "india-chennai-02"),
+        ("india-chennai-02", "india-chennai-02"),
         ("in1", "india-chennai-01"),
         ("in2", "india-noida-01"),
         ("eu1", "europe-01"),
@@ -287,6 +290,24 @@ class TestResolveRegion:
         assert _resolve_region(mock_transport, gpu_type="RTX-PRO6000", num_gpus=1) == INDIA_NOIDA_REGION
 
     # ── Priority sorting tests (API works) ──────────────────────────────────
+
+    def test_b200_vm_routes_to_in3(self, mock_transport):
+        """B200 is only in IN3 (india-chennai-02), VM only."""
+        mock_transport.request.return_value = {
+            "server_meta": [
+                {"gpu_type": "B200", "region": "india-chennai-02", "workload_type": "vm", "num_free_devices": 8},
+            ]
+        }
+        assert _resolve_region(mock_transport, gpu_type="B200", num_gpus=8, template="vm") == "india-chennai-02"
+
+    def test_b200_container_is_rejected(self, mock_transport):
+        mock_transport.request.return_value = {
+            "server_meta": [
+                {"gpu_type": "B200", "region": "india-chennai-02", "workload_type": "vm", "num_free_devices": 8},
+            ]
+        }
+        with pytest.raises(ValidationError, match="not available for container"):
+            _resolve_region(mock_transport, gpu_type="B200", num_gpus=1)
 
     def test_h100_prefers_in2_over_eu(self, mock_transport):
         """Backend returns EU first, but priority sort should pick IN2."""

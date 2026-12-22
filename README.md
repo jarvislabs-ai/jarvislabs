@@ -66,6 +66,9 @@ jl create --gpu A100 --name "my-instance"
 # Create a VM instance (bare-metal SSH access)
 jl create --gpu A100-80GB --vm --name "my-vm"
 
+# B200 VM (IN3, VM only)
+jl create --gpu B200 --vm --name "my-b200"
+
 # Create an instance and expose a custom HTTP port
 jl create --gpu L4 --http-ports 7860
 

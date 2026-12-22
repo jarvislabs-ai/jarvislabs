@@ -934,7 +934,7 @@ def run_start(
     on: Annotated[int | None, typer.Option("--on", help="Run on an existing instance.")] = None,
     gpu: Annotated[str | None, typer.Option("--gpu", "-g", help="Create a fresh instance with this GPU.")] = None,
     region: Annotated[
-        str | None, typer.Option("--region", help="Optional region pin for fresh instances (IN1, IN2, EU1).")
+        str | None, typer.Option("--region", help="Optional region pin for fresh instances (IN1, IN2, IN3, EU1).")
     ] = None,
     script: Annotated[
         str | None,
