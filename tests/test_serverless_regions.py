@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from jarvislabs import regions
-from jarvislabs.constants import B200_REGION, CHENNAI_REGION, INDIA_NOIDA_REGION
+from jarvislabs.constants import CHENNAI_02_REGION, CHENNAI_REGION, INDIA_NOIDA_REGION
 from jarvislabs.exceptions import ValidationError
 from jarvislabs.regions import normalize_serverless_region, serverless_region_url
 
@@ -43,7 +43,7 @@ def test_serverless_region_url_known():
 
 def test_serverless_region_url_unknown_raises():
     with pytest.raises(ValidationError):
-        serverless_region_url(B200_REGION)
+        serverless_region_url(CHENNAI_02_REGION)
 
 
 def test_region_label_maps_and_passes_none():

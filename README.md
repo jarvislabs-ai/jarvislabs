@@ -63,10 +63,10 @@ jl cpus
 # Create a container instance (pre-configured with PyTorch, Jupyter, IDE)
 jl create --gpu A100 --name "my-instance"
 
-# Create a VM instance (bare-metal SSH access)
-jl create --gpu A100-80GB --vm --name "my-vm"
+# Create an H200 VM with SSH access
+jl create --gpu H200 --vm --name "my-vm"
 
-# B200 VM (IN3, VM only)
+# B200 GPUs are available as VMs in IN3
 jl create --gpu B200 --vm --name "my-b200"
 
 # Create an instance and expose a custom HTTP port
@@ -78,8 +78,8 @@ jl ssh <machine_id>
 # Pause when done (stops compute billing, data persists)
 jl pause <machine_id>
 
-# Resume later — optionally with different hardware
-jl resume <machine_id> --gpu H100
+# Resume in the original region
+jl resume <machine_id>
 
 # Destroy when no longer needed
 jl destroy <machine_id>
@@ -221,7 +221,7 @@ do not support VPCs.
 jl vpc list                                        # All your VPCs (every region)
 jl vpc create my-net --cidr 10.50.0.0/24 --region IN1
 jl vpc ips <vpc-id>                                # Private IPs and the machines holding them
-jl create --gpu A100-80GB --vm --vpc-id <vpc-id>   # Launch a VM into a VPC
+jl create --gpu H200 --vm --vpc-id <vpc-id>        # Launch a VM into a VPC
 jl resume <machine-id> --vpc-id <vpc-id>           # Move a paused VM into another VPC
 jl vpc delete <vpc-id>                             # Delete an empty VPC
 ```
@@ -231,7 +231,7 @@ from jarvislabs import Client
 
 with Client() as client:
     vpc = client.vpcs.create(name="my-net", cidr="10.50.0.0/24", region="IN1")
-    vm = client.instances.create(gpu_type="A100-80GB", template="vm", vpc_id=vpc.vpc_id)
+    vm = client.instances.create(gpu_type="H200", template="vm", vpc_id=vpc.vpc_id)
     print(vm.private_ip)
 
     for ip in client.vpcs.ips(vpc.vpc_id):
@@ -240,11 +240,12 @@ with Client() as client:
 
 ### InfiniBand Clusters (multi-node GPU training)
 
-Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect IB rail status, NCCL environment variables, and a ready-to-use hostfile.
+Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect IB rail status, NCCL environment variables, and a ready-to-use hostfile. To mount shared storage on every node, add `--fs-id <id>` when creating the cluster.
 
 ```bash
 jl ib-cluster fabrics                                              # Free whole nodes per fabric
-jl ib-cluster create train1 --region IN2 --fabric fabric-1         # Create a cluster (add --fs-id for shared storage)
+jl ib-cluster fabrics --region IN3 --gpu B200                      # Find B200 nodes in IN3
+jl ib-cluster create train1 --region IN3 --fabric <fabric>         # Use a fabric from the IN3 results
 jl ib-cluster quote <cluster-id> --count 2                         # Price before launching
 jl ib-cluster add-nodes <cluster-id> --count 2                     # Launch nodes (add --detach to return immediately)
 jl ib-cluster get <cluster-id>                                     # Nodes, IB rails, NCCL env, hostfile

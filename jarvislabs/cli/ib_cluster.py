@@ -46,7 +46,7 @@ def _validate_or_die(fn, *args, **kwargs) -> None:
 def ib_cluster_fabrics(
     region: Annotated[
         str | None,
-        typer.Option("--region", help="Region to inspect (IN1 or IN2). Omit to check all IB regions."),
+        typer.Option("--region", help="Region to inspect (IN1, IN2 or IN3). Omit to check all IB regions."),
     ] = None,
     gpu: Annotated[str | None, typer.Option("--gpu", "-g", help="Filter to fabrics hosting this GPU type.")] = None,
     json_output: cli_options.JsonOption = False,
@@ -144,7 +144,7 @@ def ib_cluster_hostfile(
 @ib_cluster_app.command("create")
 def ib_cluster_create(
     name: Annotated[str, typer.Argument(help="Cluster name (max 40 chars; nodes are named '<name>-node-N').")],
-    region: Annotated[str, typer.Option("--region", help="Region (IN1 or IN2).")],
+    region: Annotated[str, typer.Option("--region", help="Region (IN1, IN2 or IN3).")],
     fabric: Annotated[str, typer.Option("--fabric", help="InfiniBand fabric label (e.g. fabric-1).")],
     fs_id: Annotated[
         int | None, typer.Option("--fs-id", help="Shared filesystem ID mounted at /home/jl_fs on every node.")

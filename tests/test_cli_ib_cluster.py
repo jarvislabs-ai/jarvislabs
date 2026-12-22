@@ -170,20 +170,21 @@ def test_create_validates_before_prompting(monkeypatch):
 
     with pytest.raises(RuntimeError, match="unsupported characters"):
         ib_cluster.ib_cluster_create(name="train.1", region="IN2", fabric="fabric-1")
-    with pytest.raises(RuntimeError, match="does not support InfiniBand"):
-        ib_cluster.ib_cluster_create(name="train1", region="IN3", fabric="fabric-1")
+    with pytest.raises(RuntimeError, match="Unknown region"):
+        ib_cluster.ib_cluster_create(name="train1", region="XX9", fabric="fabric-1")
     with pytest.raises(RuntimeError, match="requires a fabric"):
         ib_cluster.ib_cluster_create(name="train1", region="IN2", fabric="   ")
     assert confirm_called is False
 
 
-def test_create_prompt_includes_region_fabric_and_fs(monkeypatch):
+@pytest.mark.parametrize("region", ["IN2", "IN3"])
+def test_create_prompt_includes_region_fabric_and_fs(monkeypatch, region):
     captured = _capture_confirm(monkeypatch)
 
     with pytest.raises(typer.Exit):
-        ib_cluster.ib_cluster_create(name="train1", region="in2", fabric="fabric-1", fs_id=7)
+        ib_cluster.ib_cluster_create(name="train1", region=region.lower(), fabric="fabric-1", fs_id=7)
 
-    assert captured["msg"] == "Create IB cluster (name='train1', region=IN2, fabric=fabric-1, fs_id=7)?"
+    assert captured["msg"] == f"Create IB cluster (name='train1', region={region}, fabric=fabric-1, fs_id=7)?"
 
 
 def test_create_json_passes_arguments_to_sdk(monkeypatch):

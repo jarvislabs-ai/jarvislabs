@@ -22,6 +22,8 @@ def test_run_help_shows_direct_start_usage():
     assert result.exit_code == 0
     assert "Start a run directly:" in result.output
     assert "jl run train.py --gpu L4" in result.output
+    assert "--region TEXT" in result.output
+    assert "IN1, IN2, IN3" in result.output
     assert "--http-ports TEXT" in result.output
     assert "--requirements PATH" in result.output
 

@@ -15,7 +15,7 @@ from jarvislabs.client import (
     SSHKeys,
 )
 from jarvislabs.constants import (
-    B200_REGION,
+    CHENNAI_02_REGION,
     CHENNAI_REGION,
     DEFAULT_REGION,
     INDIA_NOIDA_REGION,
@@ -93,7 +93,7 @@ class TestAccount:
                     "workload_type": "container",
                 },
                 {"gpu_type": "L4", "region": "india-noida-01", "num_free_devices": 8, "workload_type": "container"},
-                {"gpu_type": "B200", "region": B200_REGION, "num_free_devices": 2, "workload_type": "vm"},
+                {"gpu_type": "B200", "region": CHENNAI_02_REGION, "num_free_devices": 2, "workload_type": "vm"},
             ]
         }
 
@@ -102,7 +102,7 @@ class TestAccount:
         assert [(gpu.gpu_type, gpu.region) for gpu in availability] == [
             ("RTX-PRO6000", CHENNAI_REGION),
             ("L4", "india-noida-01"),
-            ("B200", B200_REGION),
+            ("B200", CHENNAI_02_REGION),
         ]
         assert [gpu.num_free_devices for gpu in availability] == [4, 8, 2]
 
@@ -178,10 +178,10 @@ def test_normalize_region_input_rejects_unknown(region):
     [
         ("india-chennai-01", REGION_URLS["india-chennai-01"]),
         ("india-noida-01", REGION_URLS["india-noida-01"]),
-        (B200_REGION, REGION_URLS[B200_REGION]),
+        (CHENNAI_02_REGION, REGION_URLS[CHENNAI_02_REGION]),
         (None, REGION_URLS[DEFAULT_REGION]),
     ],
-    ids=["chennai", "noida", "b200", "none"],
+    ids=["chennai", "noida", "chennai-02", "none"],
 )
 def test_region_url(region, expected):
     assert regions.region_base_url(region) == expected
@@ -574,7 +574,7 @@ class TestPollUntilRunning:
             patch("jarvislabs.instances.time.sleep"),
             pytest.raises(APIError, match=r"Timed out.*jl get 1"),
         ):
-            _poll_until_running(mock_transport, machine_id=1, region=B200_REGION)
+            _poll_until_running(mock_transport, machine_id=1, region=CHENNAI_02_REGION)
 
     def test_transient_api_errors_tolerated(self, mock_transport):
         mock_transport.request.side_effect = [
