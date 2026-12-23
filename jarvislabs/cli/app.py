@@ -76,7 +76,17 @@ def get_client() -> Client:
 def main() -> None:
     """Entry point for `jl` command (wired via pyproject.toml [project.scripts])."""
     # Command modules import `app` from this module, so they can only load after it exists.
-    from jarvislabs.cli import commands, deploy, ib_cluster, instance, models, run, setup, update  # noqa: F401
+    from jarvislabs.cli import (  # noqa: F401
+        commands,
+        deploy,
+        ib_cluster,
+        instance,
+        models,
+        run,
+        security_group,
+        setup,
+        update,
+    )
 
     try:
         app()

@@ -27,6 +27,7 @@ from jarvislabs.cli import options as cli_options, state
 from jarvislabs.constants import MODELS_DEFAULT_MAX_TOKENS, REGION_CODE_TO_REGION, REGION_DISPLAY_CODES
 from jarvislabs.instances import is_cpu_vm
 from jarvislabs.regions import region_code
+from jarvislabs.security_groups import ANYWHERE
 
 TABLE_BOX = box.ROUNDED
 HEADER_STYLE = "bold"
@@ -398,6 +399,77 @@ def vpc_ips_table(ips: list) -> None:
         )
 
     stdout_console.print(table)
+
+
+# ── Security Groups ──────────────────────────────────────────────────────────
+
+
+def security_groups_table(groups: list) -> None:
+    if not groups:
+        info("No security groups found.")
+        return
+
+    table = _table("Security Groups")
+    table.add_column("ID", style="cyan", no_wrap=True)
+    table.add_column("Name", style="bold")
+    table.add_column("Region", no_wrap=True)
+    table.add_column("Default", justify="center")
+    table.add_column("Rules", justify="right")
+    table.add_column("VMs", justify="right")
+
+    for group in groups:
+        table.add_row(
+            group.sg_id,
+            escape(group.name) if group.name else "—",
+            region_label(group.region),
+            "✓" if group.is_default else "—",
+            str(len(group.rules)),
+            str(group.attached_count),
+        )
+
+    stdout_console.print(table)
+
+
+def _rule_ports(rule) -> str:
+    if rule.port_min is None:
+        return "all"
+    if rule.protocol == "icmp":
+        return f"type {rule.port_min}" + (f" code {rule.port_max}" if rule.port_max is not None else "")
+    if rule.port_max in (None, rule.port_min):
+        return str(rule.port_min)
+    return f"{rule.port_min}-{rule.port_max}"
+
+
+def security_group_detail(group) -> None:
+    rows = [
+        ("ID", f"[cyan]{group.sg_id}[/cyan]"),
+        ("Name", f"[bold]{escape(group.name) if group.name else '—'}[/bold]"),
+        ("Region", region_label(group.region)),
+        ("Default", "yes" if group.is_default else "no"),
+        ("VMs", str(group.attached_count)),
+    ]
+    _print_detail_table(rows)
+
+    table = _table("Rules")
+    table.add_column("Direction", no_wrap=True)
+    table.add_column("Protocol", no_wrap=True)
+    table.add_column("Port", no_wrap=True)
+    table.add_column("CIDR", no_wrap=True)
+    table.add_column("Description")
+    for rule in group.rules:
+        table.add_row(
+            "outbound" if rule.direction == "egress" else "inbound",
+            rule.protocol,
+            _rule_ports(rule),
+            rule.remote_cidr or ANYWHERE,
+            escape(rule.description) if rule.description else "—",
+        )
+    stdout_console.print(table)
+
+    if not any(rule.direction == "ingress" for rule in group.rules):
+        warning("No inbound rules: this group does not block any inbound traffic.")
+    if not any(rule.direction == "egress" for rule in group.rules):
+        info("No outbound rules: all outbound traffic is allowed.")
 
 
 # ── InfiniBand Clusters ──────────────────────────────────────────────────────

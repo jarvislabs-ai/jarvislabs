@@ -238,6 +238,41 @@ with Client() as client:
         print(ip.private_ip, ip.machine_id)
 ```
 
+### Security groups (firewall rules for VMs)
+
+Each region has a default security group, which new VMs join. It allows SSH and
+ping from anywhere, and all outbound traffic. Rule changes apply immediately to
+every VM in the group. Containers do not support security groups.
+
+```bash
+jl security-group list                             # All your groups, with their IDs
+jl security-group get <sg-id>                      # Rules of one group
+
+# Allow SSH only from your own IP: add the new rule first, then remove the open one
+jl security-group add-rule <sg-id> --protocol tcp --port 22 --cidr 203.0.113.7
+jl security-group remove-rule <sg-id> --protocol tcp --port 22 --cidr 0.0.0.0/0
+
+jl security-group add-rule <sg-id> --protocol tcp --port 8000-8100 --cidr 0.0.0.0/0
+
+jl security-group create web --region IN1          # New group; add inbound rules before you use it
+jl security-group delete <sg-id>                   # Delete a group (not a default one)
+
+jl security-group my-ip                            # Your public IP, to use with --cidr
+jl security-group instance <machine-id>            # Groups a VM is in
+jl security-group attach <sg-id> <machine-id>      # Add a VM to a group
+jl security-group detach <sg-id> <machine-id>      # Remove a VM from a group
+jl create --gpu H200 --vm --security-group <sg-id> # Use this group instead of the default one
+```
+
+A VM can be in up to 5 groups in its own region, and allows whatever any of them
+allows. A VM in no group is open to all traffic, so take care when you detach or
+delete its only group. Attaching a first group to such a VM blocks all inbound
+traffic that the group does not allow.
+
+A group with no inbound rules blocks no inbound traffic, so a VM with only that
+group is open to the internet. A group with no outbound rules allows all outbound traffic. To limit it, add
+your `--outbound` rules, then remove the `any` one.
+
 ### InfiniBand Clusters (multi-node GPU training)
 
 Create a cluster pinned to one InfiniBand fabric, launch up to 16 whole-node GPU VMs together (all-or-nothing placement), and inspect IB rail status, NCCL environment variables, and a ready-to-use hostfile. To mount shared storage on every node, add `--fs-id <id>` when creating the cluster.

@@ -177,6 +177,7 @@ def instance_create(
         str | None,
         typer.Option("--vpc-id", help="VPC to place the VM in. Defaults to the region's default VPC."),
     ] = None,
+    security_groups: cli_options.SecurityGroupsOption = None,
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
@@ -208,8 +209,15 @@ def instance_create(
         render.die("GPU type is required. Use --gpu <type>, or use --vm --cpu for a CPU VM.")
     if vpc_id and not vm:
         render.die("--vpc-id requires --vm. Containers cannot join a VPC.")
+    if security_groups and not vm:
+        render.die("--security-group requires --vm. Containers do not support security groups.")
 
     client = get_client() if cpu else None
+    if security_groups and region is None and vpc_id is None:
+        # A VM and its security groups share a region.
+        client = client or get_client()
+        with render.spinner("Resolving security group..."):
+            region = client.security_groups.get(security_groups[0]).region
     resolved_cpu_region: str | None = None
     if cpu:
         # A VM and its VPC share a region, so the VPC decides before plan resolution.
@@ -248,6 +256,8 @@ def instance_create(
         details.append(f"fs_id={fs_id}")
     if vpc_id:
         details.append(f"vpc={vpc_id}")
+    if security_groups:
+        details.append(f"security_groups={','.join(security_groups)}")
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
     if spot and (template == "vm" or cpu):
         nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
@@ -275,6 +285,8 @@ def instance_create(
             fs_id=fs_id,
             is_spot=spot,
             vpc_id=vpc_id,
+            # An empty list would leave the VM open to all traffic. None means the default group.
+            security_group_ids=security_groups or None,
         )
 
     _show_launch_result(inst, client, "Instance" if noun == "instance" else noun)

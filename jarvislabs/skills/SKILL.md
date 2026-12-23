@@ -130,6 +130,8 @@ What a pause keeps:
 
 **Private networks** (`jl vpc`) connect VMs to each other over private IP addresses. They are for VMs only. Attach a VM with `--vpc-id` on create or resume.
 
+**Security groups** (`jl security-group`) are firewall rules for VMs only. New VMs join their region's default group, which allows SSH and ping from anywhere. Find IDs with `jl security-group list --json`, then use `add-rule` and `remove-rule` with `--protocol`, `--port` and `--cidr`. Changes apply immediately to every VM in the group, so to limit SSH, add the user's own IP before you remove `0.0.0.0/0`, or they lose access. `create` and `delete` manage whole groups, but default groups cannot be deleted. `attach <sg_id> <machine_id>` and `detach <sg_id> <machine_id>` change a VM's groups, `instance <machine_id>` shows them, and `my-ip` prints the user's public IP. To pick a group at launch, pass `--security-group` to `jl create --vm` or `jl ib-cluster add-nodes`. Deleting or detaching a VM's only group, or removing a group's last inbound rule, opens affected VMs to all inbound traffic, so check with the user first.
+
 **InfiniBand clusters** (`jl ib-cluster`) group whole-node GPU VMs (for example, 8x H200 or 8x B200) on one InfiniBand fabric and one VPC for multi-node training.
 
 ```bash

@@ -17,6 +17,7 @@ from jarvislabs.filesystems import Filesystems
 from jarvislabs.ib_clusters import IBClusters
 from jarvislabs.instances import Instances
 from jarvislabs.scripts import Scripts
+from jarvislabs.security_groups import SecurityGroups
 from jarvislabs.ssh_keys import SSHKeys
 from jarvislabs.token_factory import Models
 from jarvislabs.transport import Transport
@@ -36,6 +37,7 @@ class Client:
         self.scripts = Scripts(self._transport)
         self.filesystems = Filesystems(self._transport)
         self.vpcs = Vpcs(self._transport)
+        self.security_groups = SecurityGroups(self._transport)
         self.ib_clusters = IBClusters(self._transport)
         self.instances = Instances(self._transport, self.ssh_keys)
         self.deployments = Deployments(self._transport)
