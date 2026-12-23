@@ -9,6 +9,13 @@ from jarvislabs.cli import state
 
 JsonOption = Annotated[bool, typer.Option("--json", help="Output as JSON.")]
 YesOption = Annotated[bool, typer.Option("--yes", "-y", help="Skip confirmation prompts.")]
+SecurityGroupsOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--security-group",
+        help="Security group ID for the VM, instead of the region's default group. Repeat for more than one.",
+    ),
+]
 
 
 def apply_command_options(*, json_output: bool = False, yes: bool = False) -> None:

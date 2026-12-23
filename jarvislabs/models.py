@@ -102,6 +102,41 @@ class VpcIP(BaseModel):
     lsp_name: str | None = None
 
 
+# ── Security Groups ──────────────────────────────────────────────────────────
+
+
+class SecurityGroupRule(BaseModel):
+    """One allow rule. For ICMP, the ports hold the type and code."""
+
+    id: int | None = None
+    direction: str
+    protocol: str
+    port_min: int | None = None
+    port_max: int | None = None
+    remote_cidr: str | None = None
+    description: str | None = None
+
+
+class SecurityGroup(BaseModel):
+    sg_id: str
+    name: str | None = None
+    region: RegionCode
+    status: str | None = None
+    is_default: bool = False
+    rules: list[SecurityGroupRule] = Field(default_factory=list)
+    attached_count: int = 0
+
+
+class InstanceSecurityGroups(BaseModel):
+    """A VM's security groups. ``groups`` is empty when the VM is in none, so all traffic is allowed.
+
+    ``enforced`` is False when the rules only take effect the next time the VM is resumed.
+    """
+
+    enforced: bool
+    groups: list[SecurityGroup]
+
+
 # ── InfiniBand Clusters ──────────────────────────────────────────────────────
 
 

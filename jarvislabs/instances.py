@@ -168,14 +168,20 @@ class Instances:
         region: str | None = None,
         is_spot: bool = False,
         vpc_id: str | None = None,
+        security_group_ids: list[str] | None = None,
     ) -> Instance:
         """Create a GPU instance by default, or a CPU VM when cpu=True.
 
         The CLI and SDK both use this as their main create entrypoint. CPU VMs
         use a different backend endpoint, so cpu=True explicitly routes into
         the CPU VM flow after rejecting options that only apply to GPU creates.
+
+        ``security_group_ids`` is for VMs only. None joins the region's default
+        group; an empty list joins none, which leaves the VM open to all traffic.
         """
         _validate_vpc_template(vpc_id, template)
+        if security_group_ids is not None and template != "vm":
+            raise ValidationError("Security groups are only supported for VM instances.")
         if cpu:
             if template != "vm":
                 raise ValidationError("CPU instances must be created as VMs. Use: jl create --vm --cpu")
@@ -201,6 +207,7 @@ class Instances:
                 region=region,
                 is_spot=is_spot,
                 vpc_id=vpc_id,
+                security_group_ids=security_group_ids,
             )
 
         if not gpu_type:
@@ -245,6 +252,8 @@ class Instances:
         }
         if vpc_id is not None:
             payload["vpc_id"] = vpc_id
+        if security_group_ids is not None:
+            payload["security_group_ids"] = security_group_ids
 
         base_url = region_base_url(region)
         resp = self._t.request(
@@ -272,6 +281,7 @@ class Instances:
         region: str | None,
         is_spot: bool = False,
         vpc_id: str | None = None,
+        security_group_ids: list[str] | None = None,
     ) -> Instance:
         """Create a CPU VM through the dedicated backend endpoint.
 
@@ -310,6 +320,8 @@ class Instances:
         }
         if vpc_id is not None:
             payload["vpc_id"] = vpc_id
+        if security_group_ids is not None:
+            payload["security_group_ids"] = security_group_ids
 
         resp = self._t.request(
             "POST",
