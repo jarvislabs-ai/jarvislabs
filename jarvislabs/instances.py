@@ -65,6 +65,31 @@ def _resolve_vpc_region(transport: Transport, vpc_id: str, region: str | None) -
     return vpc.region
 
 
+def _resolve_security_group_region(
+    transport: Transport,
+    security_group_ids: list[str],
+    region: str | None,
+) -> str:
+    """Return the security groups' region, validating any requested region against them."""
+    from jarvislabs.security_groups import SecurityGroups, _has_id
+
+    all_groups = SecurityGroups(transport).list()
+    resolved = region
+    for sg_id in dict.fromkeys(security_group_ids):
+        sg = next((g for g in all_groups if _has_id(g, sg_id)), None)
+        if sg is None:
+            raise NotFoundError(f"Security group {sg_id} not found. Check the ID with: jl security-group list")
+        if resolved and resolved != sg.region:
+            raise ValidationError(
+                f"Security group {sg_id} is in {region_code(sg.region)}, "
+                f"but the instance region is {region_code(resolved)}. "
+                "A VM and its security groups must be in the same region."
+            )
+        resolved = sg.region
+    assert resolved is not None
+    return resolved
+
+
 def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | None = None) -> None:
     resp = transport.request("GET", "filesystem/list")
     if not isinstance(resp, list):
@@ -218,6 +243,8 @@ class Instances:
         region = normalize_region(region)
         if vpc_id is not None:
             region = _resolve_vpc_region(self._t, vpc_id, region)
+        if security_group_ids:
+            region = _resolve_security_group_region(self._t, security_group_ids, region)
         if region is None:
             region = _resolve_region(self._t, gpu_type=gpu_type, num_gpus=num_gpus, template=template, is_spot=is_spot)
         else:
@@ -299,6 +326,8 @@ class Instances:
         normalized_region = normalize_region(region)
         if vpc_id is not None:
             normalized_region = _resolve_vpc_region(self._t, vpc_id, normalized_region)
+        if security_group_ids:
+            normalized_region = _resolve_security_group_region(self._t, security_group_ids, normalized_region)
         selected_vcpus, selected_ram, selected_region = choose_cpu_vm_plan(
             self._t,
             vcpus=vcpus,

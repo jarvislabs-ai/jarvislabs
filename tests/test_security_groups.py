@@ -8,7 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from jarvislabs import instances
-from jarvislabs.cli import commands, ib_cluster, instance
+from jarvislabs.cli import ib_cluster, instance, security_group
 from jarvislabs.cli.app import app
 from jarvislabs.constants import CHENNAI_REGION, INDIA_NOIDA_REGION, REGION_URLS
 from jarvislabs.exceptions import NotFoundError, ValidationError
@@ -34,7 +34,7 @@ OUTBOUND = _rule("egress", "any", description="Allow all outbound", id=3)
 
 
 class FakeBackend:
-    """Replaces the whole rule list on PUT, and gives an unused default group its real id, like the backend."""
+    """In-memory fake transport for security group rule updates."""
 
     def __init__(self, *rules, sg_id=f"default-{INDIA_NOIDA_REGION}", region=INDIA_NOIDA_REGION, is_default=True):
         self.group = {"sg_id": sg_id, "name": "IN2 DEFAULT SG", "region": region, "status": "active"}
@@ -130,13 +130,26 @@ def test_last_outbound_rule_can_be_removed():
     [
         ({"protocol": "icmp", "port": "8", "cidr": ANYWHERE}, "port needs protocol"),
         ({"protocol": "tcp", "port": "ssh", "cidr": ANYWHERE}, "Invalid port"),
+        ({"protocol": "tcp", "port": "22-", "cidr": ANYWHERE}, "Invalid port"),
         ({"protocol": "tcp", "port": "22", "cidr": "my-ip"}, "Invalid address"),
+        ({"protocol": "tcp", "port": "22", "cidr": "::1"}, "Invalid address"),
+        ({"protocol": "tcp", "port": "22", "cidr": ANYWHERE, "direction": "outbound"}, "Invalid direction"),
     ],
 )
 def test_bad_rule_is_refused_before_any_request(mock_transport, rule, message):
     with pytest.raises(ValidationError, match=message):
         SecurityGroups(mock_transport).add_rule("sg_1", **rule)
     mock_transport.request.assert_not_called()
+
+
+def test_add_duplicate_rule_ignores_direction_case():
+    backend = FakeBackend(SSH)
+
+    with pytest.raises(ValidationError, match="already"):
+        SecurityGroups(backend).add_rule(
+            backend.group["sg_id"], protocol="tcp", port="22", cidr=ANYWHERE, direction="INGRESS"
+        )
+    assert backend.puts == []
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -146,7 +159,7 @@ def test_bad_rule_is_refused_before_any_request(mock_transport, rule, message):
 def backend(monkeypatch):
     backend = FakeBackend()
     client = MagicMock(security_groups=SecurityGroups(backend))
-    monkeypatch.setattr(commands, "get_client", lambda: client)
+    monkeypatch.setattr(security_group, "get_client", lambda: client)
     return backend
 
 
@@ -172,11 +185,44 @@ def test_cli_add_outbound_rule(backend):
 
 def test_cli_declined_prompt_changes_nothing(backend, monkeypatch):
     prompts = []
-    monkeypatch.setattr(commands.render, "confirm", lambda msg, *, skip: prompts.append(msg) or False)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: prompts.append(msg) or False)
 
-    _run("remove-rule", "sg_1", "--protocol", "tcp", "--port", "22", "--cidr", ANYWHERE)
+    _run("remove-rule", backend.group["sg_id"], "--protocol", "tcp", "--port", "22", "--cidr", ANYWHERE)
 
-    assert prompts == ["Stop allowing inbound tcp port 22 from 0.0.0.0/0 on every VM in sg_1?"]
+    assert prompts == [f"Remove inbound tcp port 22 from 0.0.0.0/0 rule from {backend.group['sg_id']}?"]
+    assert backend.puts == []
+
+
+@pytest.mark.parametrize(
+    ("args", "expected_warning"),
+    [
+        (["--protocol", "tcp", "--port", "22", "--cidr", ANYWHERE], "last inbound rule"),
+        (["--outbound", "--protocol", "any", "--cidr", ANYWHERE], "last outbound rule"),
+    ],
+)
+def test_cli_remove_last_rule_warns_before_confirm(monkeypatch, args, expected_warning):
+    backend = FakeBackend(SSH, OUTBOUND, is_default=False, sg_id="sg_9")
+    warnings = []
+    monkeypatch.setattr(security_group, "get_client", lambda: MagicMock(security_groups=SecurityGroups(backend)))
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: False)
+
+    _run("remove-rule", "sg_9", *args)
+
+    assert expected_warning in warnings[0]
+    assert backend.puts == []
+
+
+def test_cli_add_first_inbound_rule_on_attached_group_warns_before_confirm(monkeypatch):
+    backend = FakeBackend(OUTBOUND, is_default=False, sg_id="sg_9")
+    warnings = []
+    monkeypatch.setattr(security_group, "get_client", lambda: MagicMock(security_groups=SecurityGroups(backend)))
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: False)
+
+    _run("add-rule", "sg_9", "--protocol", "tcp", "--port", "443", "--cidr", ANYWHERE)
+
+    assert "first inbound rule blocks all other inbound traffic" in warnings[0]
     assert backend.puts == []
 
 
@@ -221,8 +267,8 @@ def test_cli_create_says_to_add_an_inbound_rule(monkeypatch):
     client = MagicMock()
     client.security_groups.create.return_value = SecurityGroup(sg_id="sg_2", name="web", region=CHENNAI_REGION)
     warnings = []
-    monkeypatch.setattr(commands, "get_client", lambda: client)
-    monkeypatch.setattr(commands.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group, "get_client", lambda: client)
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
 
     assert _run("create", "web", "--region", "IN1", "--yes").exit_code == 0
     assert "does not block any inbound traffic" in warnings[0]
@@ -233,9 +279,9 @@ def test_cli_delete_warns_about_vms_and_can_be_declined(monkeypatch):
     client = MagicMock()
     client.security_groups.get.return_value = SecurityGroup(sg_id="sg_2", region=CHENNAI_REGION, attached_count=2)
     warnings = []
-    monkeypatch.setattr(commands, "get_client", lambda: client)
-    monkeypatch.setattr(commands.render, "warning", warnings.append)
-    monkeypatch.setattr(commands.render, "confirm", lambda msg, *, skip: False)
+    monkeypatch.setattr(security_group, "get_client", lambda: client)
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: False)
 
     _run("delete", "sg_2")
 
@@ -247,6 +293,7 @@ def test_cli_delete_warns_about_vms_and_can_be_declined(monkeypatch):
 
 OPEN = {"sg_id": "default", "name": "default", "region": CHENNAI_REGION, "rules": []}
 WEB = {"sg_id": "sg_2", "name": "web", "region": CHENNAI_REGION, "rules": [SSH, OUTBOUND]}
+EGRESS_ONLY = {"sg_id": "sg_3", "name": "egress-only", "region": CHENNAI_REGION, "rules": [OUTBOUND]}
 
 
 def test_attach_uses_the_groups_region(mock_transport):
@@ -264,7 +311,7 @@ def test_detach_names_the_group(mock_transport):
     mock_transport.request.side_effect = [{"enforced": True, "groups": [WEB]}, {"success": True}]
 
     assert SecurityGroups(mock_transport).detach("sg_2", 42)
-    # Without sg_id, the backend would detach every group.
+    # Detach must target the specific group.
     assert mock_transport.request.call_args.kwargs["json"] == {"machine_id": 42, "sg_id": "sg_2"}
 
 
@@ -294,8 +341,8 @@ def test_container_is_refused_instead_of_shown_as_open():
 @pytest.mark.parametrize(("groups", "text"), [([WEB], "sg_2"), ([OPEN], "in no security group")])
 def test_cli_instance(monkeypatch, groups, text):
     warnings = []
-    monkeypatch.setattr(commands, "get_client", lambda: MagicMock(security_groups=_groups_of_vm(groups)))
-    monkeypatch.setattr(commands.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group, "get_client", lambda: MagicMock(security_groups=_groups_of_vm(groups)))
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
 
     result = _run("instance", "42")
 
@@ -305,17 +352,36 @@ def test_cli_instance(monkeypatch, groups, text):
 
 @pytest.mark.parametrize(
     ("command", "groups", "text"),
-    [("detach", [WEB], "only security group"), ("attach", [OPEN], "blocks all other inbound traffic")],
+    [
+        ("detach", [WEB], "only security group"),
+        ("detach", [WEB, EGRESS_ONLY], "remaining security groups have inbound rules"),
+        ("attach", [OPEN], "blocks all other inbound traffic"),
+        ("attach", [EGRESS_ONLY], "blocks all other inbound traffic"),
+    ],
 )
 def test_cli_warns_before_the_vm_opens_or_closes(monkeypatch, command, groups, text):
     warnings = []
-    monkeypatch.setattr(commands, "get_client", lambda: MagicMock(security_groups=_groups_of_vm(groups)))
-    monkeypatch.setattr(commands.render, "warning", warnings.append)
-    monkeypatch.setattr(commands.render, "confirm", lambda msg, *, skip: False)
+    monkeypatch.setattr(security_group, "get_client", lambda: MagicMock(security_groups=_groups_of_vm(groups)))
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: False)
 
     _run(command, "sg_2", "42")
 
     assert text in warnings[0]
+
+
+def test_cli_detach_wrong_group_does_not_warn_or_prompt(monkeypatch):
+    warnings = []
+    prompts = []
+    monkeypatch.setattr(security_group, "get_client", lambda: MagicMock(security_groups=_groups_of_vm([WEB])))
+    monkeypatch.setattr(security_group.render, "warning", warnings.append)
+    monkeypatch.setattr(security_group.render, "confirm", lambda msg, *, skip: prompts.append(msg) or False)
+
+    result = _run("detach", "sg_999", "42")
+
+    assert result.exit_code != 0
+    assert warnings == []
+    assert prompts == []
 
 
 # ── Choosing groups at launch ────────────────────────────────────────────────
@@ -340,10 +406,12 @@ def test_cli_create_sends_groups_only_when_chosen(monkeypatch, kind, flags, sent
         assert kwargs["region"] == CHENNAI_REGION
 
 
-@pytest.mark.parametrize("groups", [None, ["sg_2"]])
+@pytest.mark.parametrize("groups", [None, [], ["sg_2"]])
 @pytest.mark.parametrize("cpu", [True, False])
 def test_sdk_create_payload(mock_transport, monkeypatch, cpu, groups):
-    mock_transport.request.return_value = {"machine_id": 42}
+    mock_transport.request.side_effect = lambda method, path, **kw: (
+        [WEB] if path == "security-groups/list" else {"machine_id": 42}
+    )
     monkeypatch.setattr(instances, "choose_cpu_vm_plan", lambda *a, **k: (2, 8, CHENNAI_REGION))
     monkeypatch.setattr(instances, "_validate_create_region", lambda *a, **k: None)
     monkeypatch.setattr(instances, "_poll_until_running", lambda *a, **k: None)
@@ -356,6 +424,40 @@ def test_sdk_create_payload(mock_transport, monkeypatch, cpu, groups):
     payload = mock_transport.request.call_args.kwargs["json"]
     assert payload.get("security_group_ids") == groups
     assert ("security_group_ids" in payload) == (groups is not None)
+
+
+@pytest.mark.parametrize("cpu", [True, False])
+def test_sdk_create_infers_region_from_security_group(mock_transport, monkeypatch, cpu):
+    mock_transport.request.side_effect = lambda method, path, **kw: (
+        [WEB] if path == "security-groups/list" else {"machine_id": 42}
+    )
+    chosen_regions = []
+    monkeypatch.setattr(
+        instances,
+        "choose_cpu_vm_plan",
+        lambda *a, region=None, **k: chosen_regions.append(region) or (2, 8, region),
+    )
+    monkeypatch.setattr(instances, "_validate_create_region", lambda *a, **k: None)
+    monkeypatch.setattr(instances, "_poll_until_running", lambda *a, **k: None)
+    monkeypatch.setattr(instances, "_get_instance", lambda *a, **k: None)
+
+    instances.Instances(mock_transport, MagicMock()).create(
+        cpu=cpu, gpu_type=None if cpu else "H200", template="vm", security_group_ids=["sg_2"]
+    )
+
+    assert mock_transport.request.call_args.kwargs["base_url"] == REGION_URLS[CHENNAI_REGION]
+    assert mock_transport.request.call_args.kwargs["json"]["region"] == CHENNAI_REGION
+    if cpu:
+        assert chosen_regions == [CHENNAI_REGION]
+
+
+def test_sdk_create_rejects_mismatched_security_group_region(mock_transport):
+    mock_transport.request.return_value = [WEB]
+
+    with pytest.raises(ValidationError, match="same region"):
+        instances.Instances(mock_transport, MagicMock()).create(
+            gpu_type="H200", template="vm", region="IN2", security_group_ids=["sg_2"]
+        )
 
 
 def test_groups_are_refused_for_containers():

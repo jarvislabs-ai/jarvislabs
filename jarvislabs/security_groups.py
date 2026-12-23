@@ -1,9 +1,8 @@
 """Security group resource — firewall rules for VMs.
 
-Validation happens server side unless noted. list() returns groups from every
-region in one call; changes are routed to the group's own region. The
-backend only replaces a group's whole rule list, so add_rule() and
-remove_rule() read the current rules, change one, and write them all back.
+``list()`` returns groups across all regions; mutations target the group's own
+region. Rule updates replace the group's rule list, so concurrent edits from
+multiple callers are last-write-wins.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ if TYPE_CHECKING:
     from jarvislabs.transport import Transport
 
 ANYWHERE = "0.0.0.0/0"
+_DIRECTIONS = ("ingress", "egress")
 _PORT_PROTOCOLS = ("tcp", "udp", "sctp")
 
 
@@ -117,9 +117,8 @@ class SecurityGroups:
             raise _vm_not_found(machine_id) from None
         if not isinstance(resp, dict) or "groups" not in resp:
             raise APIError(0, f"Failed to fetch the VM's security groups: {_backend_msg(resp)}")
-        # For a VM in no group, the backend sends a made-up group with this id that allows everything.
+        # Filter out the unrestricted placeholder entry when no groups are attached.
         groups = [g for g in resp["groups"] if g["sg_id"] != "default"]
-        # It sends the same for a container, which security groups do not apply to.
         if not groups and _get_instance(self._t, machine_id).template != "vm":
             raise ValidationError(f"Instance {machine_id} is a container. Security groups apply to VMs only.")
         return InstanceSecurityGroups(enforced=resp["enforced"], groups=groups)
@@ -147,7 +146,6 @@ class SecurityGroups:
 
     def detach(self, sg_id: str, machine_id: int) -> bool:
         """Remove a VM from a group. A VM left in no group is open to all traffic."""
-        # The backend reports success even when the VM was not in the group.
         group = next((g for g in self.for_instance(machine_id).groups if _has_id(g, sg_id)), None)
         if group is None:
             raise NotFoundError(f"VM {machine_id} is not in security group {sg_id}.")
@@ -177,37 +175,39 @@ class SecurityGroups:
         )
         if not isinstance(resp, dict) or "sg_id" not in resp:
             raise APIError(0, f"Failed to update security group: {_backend_msg(resp)}")
-        # This response always reports 0 attached VMs, so keep the count from the list.
         return SecurityGroup(**{**resp, "attached_count": group.attached_count})
 
 
 def _vm_not_found(machine_id: int) -> NotFoundError:
-    # `jl list` also shows team members' VMs to a team admin, but the backend finds only the caller's own here.
     return NotFoundError(f"VM {machine_id} not found. Only its owner can view or change its security groups.")
 
 
 def _has_id(group: SecurityGroup, sg_id: str) -> bool:
-    # A default group is listed as default-<region> until it is first used or edited, then as sg_...
-    # Keep accepting the first id, as the backend does.
+    # Match either the group's ID or its regional default alias.
     return group.sg_id == sg_id or (group.is_default and sg_id == f"default-{group.region}")
 
 
 def _build_rule(
     protocol: str, cidr: str, port: str | None, direction: str, description: str | None = None
 ) -> SecurityGroupRule:
+    direction = direction.lower()
+    if direction not in _DIRECTIONS:
+        raise ValidationError(f"Invalid direction {direction!r}. Use 'ingress' or 'egress'.")
     protocol = protocol.lower()
     port_min = port_max = None
     if port is not None:
-        # The backend reads an ICMP rule's ports as type and code, so it would accept these with another meaning.
+        # Ports only apply to TCP, UDP and SCTP.
         if protocol not in _PORT_PROTOCOLS:
             raise ValidationError(f"A port needs protocol {', '.join(_PORT_PROTOCOLS)}, not {protocol!r}.")
-        low, _, high = port.partition("-")
+        low, sep, high = port.partition("-")
+        if sep and not high:
+            raise ValidationError(f"Invalid port {port!r}. Use one port (22) or a range (8000-8100).")
         try:
-            port_min, port_max = int(low), int(high or low)
+            port_min, port_max = int(low), int(high if sep else low)
         except ValueError:
             raise ValidationError(f"Invalid port {port!r}. Use one port (22) or a range (8000-8100).") from None
     try:
-        network = str(ipaddress.ip_network(cidr, strict=False))
+        network = str(ipaddress.IPv4Network(cidr, strict=False))
     except ValueError:
         raise ValidationError(f"Invalid address {cidr!r}. Use an IPv4 address or CIDR.") from None
     return SecurityGroupRule(
@@ -222,8 +222,9 @@ def _build_rule(
 
 def _rule_key(rule: SecurityGroupRule) -> tuple:
     """What a rule allows. Two rules with the same key are the same, however they were written."""
+    protocol = rule.protocol.lower()
     port_max = rule.port_max
-    if port_max is None and rule.protocol in _PORT_PROTOCOLS:
+    if port_max is None and protocol in _PORT_PROTOCOLS:
         port_max = rule.port_min
-    network = ipaddress.ip_network(rule.remote_cidr or ANYWHERE, strict=False)
-    return rule.direction, rule.protocol, rule.port_min, port_max, network
+    network = ipaddress.IPv4Network(rule.remote_cidr or ANYWHERE, strict=False)
+    return rule.direction.lower(), protocol, rule.port_min, port_max, network
