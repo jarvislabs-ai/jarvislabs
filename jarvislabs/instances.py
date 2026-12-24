@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from jarvislabs.constants import (
     DEFAULT_INSTANCE_NAME,
+    DEFAULT_MOUNT_DIR,
     DEFAULT_NUM_GPUS,
     DEFAULT_POLL_TIMEOUT_S,
     DEFAULT_REGION,
@@ -38,9 +39,9 @@ if TYPE_CHECKING:
 _INSTANCE_NAME_RE = re.compile(r"[a-zA-Z0-9 _-]+\Z")
 _MOUNT_DIR_RE = re.compile(r"[a-zA-Z0-9_-]+\Z")
 MOUNT_DIR_MAX_LENGTH = 33
-RESERVED_MOUNT_DIRS = {"ubuntu"}
-DEFAULT_MOUNT_DIR = "jl_fs"
+RESERVED_MOUNT_DIRS = frozenset({"ubuntu"})
 VM_FS_MAX = 3
+CLUSTER_FS_RESUME_ERROR = "Cluster nodes keep their cluster filesystem and cannot change filesystems on resume."
 
 
 def _validate_instance_name(name: str) -> None:
@@ -157,10 +158,10 @@ def fill_folders(requested: list[FilesystemMount], current: Iterable[FilesystemM
     if len(requested) > VM_FS_MAX:
         raise ValidationError(f"A VM can have up to {VM_FS_MAX} filesystems.")
     check_repeats(requested)
-    _check_folders([f.mount_dir for f in requested if f.mount_dir])
+    _check_folders([f.mount_dir for f in requested if f.mount_dir is not None])
     current_dirs = {f.fs_id: f.mount_dir for f in current}
-    dirs = {f.fs_id: f.mount_dir or current_dirs.get(f.fs_id) for f in requested}
-    used = {d.lower() for d in dirs.values() if d}
+    dirs = {f.fs_id: f.mount_dir if f.mount_dir is not None else current_dirs.get(f.fs_id) for f in requested}
+    used = {d.lower() for d in dirs.values() if d is not None}
     for fs_id, folder in dirs.items():
         if folder is None:
             folder = DEFAULT_MOUNT_DIR if DEFAULT_MOUNT_DIR not in used else f"{DEFAULT_MOUNT_DIR}_{fs_id}"
@@ -174,22 +175,34 @@ def fill_folders(requested: list[FilesystemMount], current: Iterable[FilesystemM
     return [FilesystemMount(fs_id=fs_id, mount_dir=folder) for fs_id, folder in dirs.items()]
 
 
-def _vm_filesystems(
+def _prepare_create_filesystems(
     transport: Transport,
     requested: list[FilesystemMount],
     region: str,
-    current: Iterable[FilesystemMount] = (),
-) -> list[dict]:
-    """Return the request body's filesystems list: the folders filled in, each new filesystem checked to exist.
+) -> list[FilesystemMount]:
+    """Fill folders for VM create and check each filesystem exists in region."""
+    mounts = fill_folders(requested)
+    if mounts:
+        _ensure_filesystems_exist(transport, [f.fs_id for f in mounts], region)
+    return mounts
 
-    Only filesystems the instance doesn't have yet are checked, so one it already has never fails the check.
-    """
-    current = list(current)
-    mounts = fill_folders(requested, current)
-    new = [f.fs_id for f in mounts if f.fs_id not in {c.fs_id for c in current}]
-    if new:
-        _ensure_filesystems_exist(transport, new, region)
-    return [f.model_dump() for f in mounts]
+
+def _format_mounts(mounts: Iterable[FilesystemMount]) -> str:
+    parts = [f"{m.fs_id} /home/{m.mount_dir}" if m.mount_dir else str(m.fs_id) for m in mounts]
+    return ", ".join(parts) if parts else "none"
+
+
+def _verify_vm_filesystems(instance: Instance, requested: list[FilesystemMount]) -> None:
+    """Raise APIError if attached filesystems differ from what was requested."""
+    expected = {(m.fs_id, m.mount_dir) for m in requested}
+    actual = {(m.fs_id, m.mount_dir) for m in instance.filesystems}
+    if actual != expected:
+        raise APIError(
+            0,
+            f"VM {instance.machine_id} started, but its attached filesystems do not match the request "
+            f"(requested: {_format_mounts(requested)}; attached: {_format_mounts(instance.filesystems)}). "
+            f"Check it with: jl get {instance.machine_id}",
+        )
 
 
 def _check_filesystem_options(fs_id: int | None, filesystems: list[FilesystemMount] | None, is_vm: bool) -> None:
@@ -300,7 +313,11 @@ class Instances:
         _validate_vpc_template(vpc_id, template)
         if security_group_ids is not None and template != "vm":
             raise ValidationError("Security groups are only supported for VM instances.")
-        _check_filesystem_options(fs_id, filesystems or None, template == "vm")
+        _check_filesystem_options(
+            fs_id,
+            filesystems if (template == "vm" or filesystems or fs_id is not None) else None,
+            template == "vm",
+        )
         if cpu:
             if template != "vm":
                 raise ValidationError("CPU instances must be created as VMs. Use: jl create --vm --cpu")
@@ -374,8 +391,12 @@ class Instances:
             payload["vpc_id"] = vpc_id
         if security_group_ids is not None:
             payload["security_group_ids"] = security_group_ids
+        requested_mounts: list[FilesystemMount] | None = None
         if filesystems:
-            payload["filesystems"] = _vm_filesystems(self._t, filesystems, region)
+            requested_mounts = _prepare_create_filesystems(self._t, filesystems, region)
+            payload["filesystems"] = [f.model_dump() for f in requested_mounts]
+        elif template == "vm" and fs_id is not None:
+            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
 
         base_url = region_base_url(region)
         resp = self._t.request(
@@ -391,7 +412,10 @@ class Instances:
 
         # Poll until running, then fetch full instance details
         _poll_until_running(self._t, machine_id, region)
-        return _get_instance(self._t, machine_id, retries=3)
+        created = _get_instance(self._t, machine_id, retries=3)
+        if requested_mounts is not None:
+            _verify_vm_filesystems(created, requested_mounts)
+        return created
 
     def create_cpu_vm(
         self,
@@ -447,8 +471,10 @@ class Instances:
             payload["vpc_id"] = vpc_id
         if security_group_ids is not None:
             payload["security_group_ids"] = security_group_ids
+        requested_mounts: list[FilesystemMount] | None = None
         if filesystems:
-            payload["filesystems"] = _vm_filesystems(self._t, filesystems, selected_region)
+            requested_mounts = _prepare_create_filesystems(self._t, filesystems, selected_region)
+            payload["filesystems"] = [f.model_dump() for f in requested_mounts]
 
         resp = self._t.request(
             "POST",
@@ -462,7 +488,10 @@ class Instances:
             raise APIError(0, f"CPU VM creation failed: {_backend_msg(resp)}")
 
         _poll_until_running(self._t, machine_id, selected_region)
-        return _get_instance(self._t, machine_id, retries=3)
+        created = _get_instance(self._t, machine_id, retries=3)
+        if requested_mounts is not None:
+            _verify_vm_filesystems(created, requested_mounts)
+        return created
 
     def pause(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)
@@ -507,6 +536,7 @@ class Instances:
 
         On a VM, filesystems=None keeps its filesystems, a list replaces them and []
         removes them all. fs_id replaces them all with that one, at /home/jl_fs.
+        Cluster nodes cannot change filesystems on resume.
         """
         instance = _get_instance(self._t, machine_id)
         if instance.status == "Preempting":
@@ -520,6 +550,8 @@ class Instances:
             _validate_instance_name(name)
         _validate_vpc_template(vpc_id, instance.template)
         _check_filesystem_options(fs_id, filesystems, instance.template == "vm")
+        if instance.cluster_id and (filesystems is not None or fs_id is not None):
+            raise ValidationError(CLUSTER_FS_RESUME_ERROR)
         if vpc_id is not None:
             _resolve_vpc_region(self._t, vpc_id, instance.region or DEFAULT_REGION)
         # Resume is region-locked — backend always uses instance's original region
@@ -554,8 +586,8 @@ class Instances:
         effective_is_spot = _vm_resume_spot(instance, is_spot) if is_vm else bool(is_spot)
         if vcpus is not None or ram is not None:
             raise ValidationError("--vcpus and --ram are only supported for CPU VMs.")
-        # Check only a filesystem the instance doesn't already have.
-        if fs_id is not None and fs_id not in {f.fs_id for f in instance.filesystems}:
+        # For containers, check a newly attached filesystem before resuming.
+        if not is_vm and fs_id is not None and fs_id not in {f.fs_id for f in instance.filesystems}:
             _ensure_filesystem_exists(self._t, fs_id, region=region)
 
         # Warn early if the requested GPU isn't available in this region
@@ -606,8 +638,12 @@ class Instances:
         # Omitted vpc_id keeps the VM's current VPC.
         if vpc_id is not None:
             payload["vpc_id"] = vpc_id
+        requested_mounts: list[FilesystemMount] | None = None
         if filesystems is not None:
-            payload["filesystems"] = _vm_filesystems(self._t, filesystems, region, instance.filesystems)
+            requested_mounts = fill_folders(filesystems, instance.filesystems)
+            payload["filesystems"] = [f.model_dump() for f in requested_mounts]
+        elif is_vm and fs_id is not None:
+            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
 
         resp = self._t.request(
             "POST",
@@ -621,7 +657,10 @@ class Instances:
             raise APIError(0, f"Failed to resume instance: {_backend_msg(resp)}")
 
         _poll_until_running(self._t, mid, region)
-        return _get_instance(self._t, mid, retries=3)
+        resumed = _get_instance(self._t, mid, retries=3)
+        if requested_mounts is not None:
+            _verify_vm_filesystems(resumed, requested_mounts)
+        return resumed
 
     def resume_cpu_vm(
         self,
@@ -637,6 +676,8 @@ class Instances:
         filesystems: list[FilesystemMount] | None = None,
     ) -> Instance:
         """Resume a CPU VM in its original Spot or On-Demand tier."""
+        if instance.cluster_id and filesystems is not None:
+            raise ValidationError(CLUSTER_FS_RESUME_ERROR)
         is_spot = _vm_resume_spot(instance, is_spot)
         if (vcpus is None) != (ram is None):
             raise ValidationError("CPU VM sizing requires both --vcpus and --ram.")
@@ -668,8 +709,10 @@ class Instances:
             payload["vpc_id"] = vpc_id
 
         region = instance.region or DEFAULT_REGION
+        requested_mounts: list[FilesystemMount] | None = None
         if filesystems is not None:
-            payload["filesystems"] = _vm_filesystems(self._t, filesystems, region, instance.filesystems)
+            requested_mounts = fill_folders(filesystems, instance.filesystems)
+            payload["filesystems"] = [f.model_dump() for f in requested_mounts]
         resp = self._t.request(
             "POST",
             "templates/vm/cpu/resume",
@@ -682,7 +725,10 @@ class Instances:
             raise APIError(0, f"Failed to resume CPU VM: {_backend_msg(resp)}")
 
         _poll_until_running(self._t, mid, region)
-        return _get_instance(self._t, mid, retries=3)
+        resumed = _get_instance(self._t, mid, retries=3)
+        if requested_mounts is not None:
+            _verify_vm_filesystems(resumed, requested_mounts)
+        return resumed
 
     def destroy(self, machine_id: int) -> bool:
         instance = _get_instance(self._t, machine_id)

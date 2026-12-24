@@ -13,9 +13,15 @@ import typer
 from jarvislabs.cli import options as cli_options, render, state
 from jarvislabs.cli.app import app, get_client
 from jarvislabs.cli.options import option_was_explicit
-from jarvislabs.constants import DEFAULT_INSTANCE_NAME, DEFAULT_NUM_GPUS, DEFAULT_STORAGE_GB, DEFAULT_TEMPLATE
+from jarvislabs.constants import (
+    DEFAULT_INSTANCE_NAME,
+    DEFAULT_MOUNT_DIR,
+    DEFAULT_NUM_GPUS,
+    DEFAULT_STORAGE_GB,
+    DEFAULT_TEMPLATE,
+)
 from jarvislabs.exceptions import SSHError, ValidationError
-from jarvislabs.instances import DEFAULT_MOUNT_DIR, VM_FS_MAX, check_repeats, fill_folders
+from jarvislabs.instances import CLUSTER_FS_RESUME_ERROR, VM_FS_MAX, check_repeats, fill_folders
 from jarvislabs.models import FilesystemMount
 from jarvislabs.ssh import (
     build_remote_shell_command,
@@ -153,7 +159,7 @@ def merge_vm_fs(
     merged = {} if no_fs else {i: f for i, f in current.items() if i not in remove}
     for f in requested:
         # --fs ID on a filesystem the VM has keeps its folder; --fs ID:FOLDER moves it.
-        if f.mount_dir or f.fs_id not in merged:
+        if f.mount_dir is not None or f.fs_id not in merged:
             merged[f.fs_id] = f
     if len(merged) > VM_FS_MAX:
         render.die(
@@ -293,8 +299,7 @@ def instance_create(
         render.die("--fs-id cannot be used with --fs.")
     requested = parse_fs(fs, fs_id)
     if vm:
-        filesystems = fill_folders(requested) if requested else None
-        fs_id = None
+        filesystems = fill_folders(requested) if (requested and fs_id is None) else None
     else:
         filesystems, fs_id = None, container_fs(requested)
 
@@ -509,9 +514,11 @@ def instance_resume(
             render.die(f"Filesystem {f.fs_id} can't be both removed and attached.")
     filesystems: list[FilesystemMount] | None = None
     fs_line = None
+    client: Client | None = None
     if requested or remove_fs or no_fs:
+        client = get_client()
         with render.spinner("Checking instance..."):
-            inst = get_client().instances.get(machine_id)
+            inst = client.instances.get(machine_id)
         if inst.status == "Preempting":
             render.die(
                 f"Instance {machine_id} is currently preempting and pausing. "
@@ -519,6 +526,8 @@ def instance_resume(
             )
         if inst.status != "Paused":
             render.die(f"Can only resume a Paused instance (current status: {inst.status})")
+        if inst.cluster_id:
+            render.die(CLUSTER_FS_RESUME_ERROR)
         if inst.template == "vm" and fs_id is None:
             filesystems = merge_vm_fs(inst, requested, remove_fs, no_fs)
             fs_line = fs_change(inst.filesystems, filesystems)
@@ -557,7 +566,8 @@ def instance_resume(
     if not render.confirm(f"Resume instance {machine_id} with {details}?", skip=state.yes):
         raise typer.Exit()
 
-    client = get_client()
+    if client is None:
+        client = get_client()
     with render.spinner("Resuming instance..."):
         inst = client.instances.resume(
             machine_id,

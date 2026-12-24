@@ -9,7 +9,7 @@ import click
 import pytest
 from typer.testing import CliRunner
 
-from jarvislabs.cli import instance as cli_instance, update
+from jarvislabs.cli import instance as cli_instance, state, update
 from jarvislabs.cli.app import app
 from jarvislabs.instances import Instances
 from jarvislabs.models import SSHKey
@@ -34,13 +34,24 @@ class FakeApi:
             return [_KEY.model_dump()]
         if path.startswith("users/fetch/"):
             assert self.paused is not None, "the instance was fetched"
-            instance = self.paused if path.endswith("/10") else {**self.paused, "machine_id": 11, "status": "Running"}
+            if path.endswith("/10"):
+                instance = self.paused
+            else:
+                instance = {**self.paused, "machine_id": 11, "status": "Running"}
+                if self.posts:
+                    body = self.posts[-1][1]
+                    if "filesystems" in body:
+                        instance["filesystems"] = body["filesystems"]
+                        instance["fs_id"] = None
+                    elif body.get("fs_id") is not None:
+                        instance["fs_id"] = body["fs_id"]
+                        instance["filesystems"] = []
             return {"success": True, "instance": instance}
         self.posts.append((path, kwargs["json"]))
         return {"machine_id": 11}
 
 
-def _paused(gpu_type="L4", template="vm", filesystems=()):
+def _paused(gpu_type="L4", template="vm", filesystems=(), cluster_id=None):
     return {
         "machine_id": 10,
         "template": template,
@@ -52,6 +63,7 @@ def _paused(gpu_type="L4", template="vm", filesystems=()):
         "name": "vm",
         "fs_id": filesystems[0][0] if template != "vm" and filesystems else None,
         "filesystems": [{"fs_id": i, "mount_dir": d} for i, d in filesystems],
+        "cluster_id": cluster_id,
     }
 
 
@@ -61,14 +73,20 @@ CONTAINER_7 = _paused(template="pytorch", filesystems=[(7, "jl_fs")])
 
 @pytest.fixture(autouse=True)
 def _offline(monkeypatch):
+    state.json_output = False
+    state.yes = False
     monkeypatch.setattr(update, "start_background_check", lambda: None)
     monkeypatch.setattr(update, "print_notice", lambda: None)
-    with (
-        patch("jarvislabs.instances._poll_until_running"),
-        patch("jarvislabs.instances._validate_create_region"),
-        patch("jarvislabs.instances.choose_cpu_vm_plan", return_value=(4, 16, REGION)),
-    ):
-        yield
+    try:
+        with (
+            patch("jarvislabs.instances._poll_until_running"),
+            patch("jarvislabs.instances._validate_create_region"),
+            patch("jarvislabs.instances.choose_cpu_vm_plan", return_value=(4, 16, REGION)),
+        ):
+            yield
+    finally:
+        state.json_output = False
+        state.yes = False
 
 
 def _run(monkeypatch, args, paused):
@@ -177,16 +195,13 @@ def test_container_create_refuses_a_second_filesystem(monkeypatch):
 @pytest.mark.parametrize(
     "args, expected",
     [
-        (
-            ["create", "--vm", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"],
-            {"filesystems": [{"fs_id": 7, "mount_dir": "jl_fs"}]},
-        ),
+        (["create", "--vm", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"], {"fs_id": 7, "filesystems": None}),
         (["create", "--vm", "--cpu", "--fs-id", "7"], {"filesystems": [{"fs_id": 7, "mount_dir": "jl_fs"}]}),
-        (["create", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"], {"fs_id": 7}),
+        (["create", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"], {"fs_id": 7, "filesystems": None}),
     ],
     ids=["gpu_vm", "cpu_vm", "container"],
 )
-def test_fs_id_on_create_works_as_fs(monkeypatch, args, expected):
+def test_fs_id_on_create_attaches_the_filesystem(monkeypatch, args, expected):
     body, _ = _jl(monkeypatch, args)
 
     assert {k: body.get(k) for k in expected} == expected
@@ -421,3 +436,26 @@ def test_json_output_of_a_resumed_vm_lists_its_filesystems(monkeypatch):
     _, out = _jl(monkeypatch, ["resume", "10"])
 
     assert json.loads(out)["filesystems"] == [{"fs_id": 7, "mount_dir": "jl_fs"}, {"fs_id": 8, "mount_dir": "ckpt"}]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--fs", "9"], ["--remove-fs", "7"], ["--no-fs"], ["--fs-id", "9"]],
+    ids=["fs", "remove_fs", "no_fs", "fs_id"],
+)
+def test_cluster_node_resume_refuses_filesystem_flags(monkeypatch, flags):
+    paused = _paused(filesystems=[(7, "jl_fs")], cluster_id="cluster-aaaa1111")
+
+    out = _refused(monkeypatch, ["resume", "10", *flags], paused=paused)
+
+    assert "Cluster nodes keep their cluster filesystem and cannot change filesystems on resume." in out
+
+
+def test_cluster_node_resume_without_filesystem_flags_succeeds(monkeypatch):
+    paused = _paused(filesystems=[(7, "jl_fs")], cluster_id="cluster-aaaa1111")
+
+    body, _ = _jl(monkeypatch, ["resume", "10"], paused=paused)
+
+    assert body["machine_id"] == 10
+    assert "filesystems" not in body
+    assert "fs_id" not in body

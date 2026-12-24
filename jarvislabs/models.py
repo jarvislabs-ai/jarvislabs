@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
+from jarvislabs.constants import DEFAULT_MOUNT_DIR
 from jarvislabs.regions import region_code
 
 # Region fields serialize their internal id to a display code (IN1/IN2/IN3) in
@@ -390,8 +391,14 @@ class Instance(BaseModel):
     public_ip: str | None = None
     private_ip: str | None = None
     vpc_id: str | None = None
+    cluster_id: str | None = None
     http_ports: str | None = None
     region: OptionalRegionCode = None
+
+    @field_validator("filesystems", mode="before")
+    @classmethod
+    def _coerce_filesystems(cls, v: Any) -> Any:
+        return [] if v is None else v
 
     @field_validator("ram", "storage_gb", "cores", mode="before")
     @classmethod
@@ -407,7 +414,7 @@ class Instance(BaseModel):
     def read_fs_id_as_filesystems(self) -> Instance:
         # An instance with fs_id but no filesystems has that filesystem at /home/jl_fs.
         if not self.filesystems and self.fs_id is not None:
-            self.filesystems = [FilesystemMount(fs_id=self.fs_id, mount_dir="jl_fs")]
+            self.filesystems = [FilesystemMount(fs_id=self.fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
         return self
 
     @model_validator(mode="after")
