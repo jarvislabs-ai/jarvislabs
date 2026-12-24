@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -12,8 +13,16 @@ import typer
 from jarvislabs.cli import options as cli_options, render, state
 from jarvislabs.cli.app import app, get_client
 from jarvislabs.cli.options import option_was_explicit
-from jarvislabs.constants import DEFAULT_INSTANCE_NAME, DEFAULT_NUM_GPUS, DEFAULT_STORAGE_GB, DEFAULT_TEMPLATE
+from jarvislabs.constants import (
+    DEFAULT_INSTANCE_NAME,
+    DEFAULT_MOUNT_DIR,
+    DEFAULT_NUM_GPUS,
+    DEFAULT_STORAGE_GB,
+    DEFAULT_TEMPLATE,
+)
 from jarvislabs.exceptions import SSHError, ValidationError
+from jarvislabs.instances import CLUSTER_FS_RESUME_ERROR, VM_FS_MAX, check_repeats, fill_folders
+from jarvislabs.models import FilesystemMount
 from jarvislabs.ssh import (
     build_remote_shell_command,
     build_scp_command,
@@ -27,6 +36,14 @@ if TYPE_CHECKING:
     from jarvislabs.models import Instance
 
 _MACHINE_PANEL = "Machine Management"
+_FS_HELP = (
+    "Filesystem to attach, as ID or, on a VM, ID:FOLDER. It appears at /home/FOLDER; with no folder, at "
+    "/home/jl_fs, or /home/jl_fs_ID when that is taken. A VM takes up to 3: repeat --fs."
+)
+_RESUME_FS_HELP = (
+    "Filesystem to attach, as ID or, on a VM, ID:FOLDER. On a VM it adds this filesystem, or moves one the VM "
+    "has to FOLDER, and keeps the rest. On a container it replaces the filesystem."
+)
 _ACCESS_PANEL = "Remote Access"
 
 
@@ -99,6 +116,74 @@ def _transfer_json(parts: list[str], payload: dict) -> None:
         raise SystemExit(completed.returncode)
 
 
+def parse_fs(values: list[str] | None, fs_id: int | None = None) -> list[FilesystemMount]:
+    """Turn --fs values ("7" or "7:datasets"), and the older --fs-id, into filesystems."""
+    mounts = [FilesystemMount(fs_id=fs_id)] if fs_id is not None else []
+    for value in values or []:
+        fs, sep, folder = value.partition(":")
+        if not re.fullmatch(r"[0-9]+", fs) or (sep and not folder):
+            render.die(f"--fs takes ID or ID:FOLDER (e.g. --fs 7:datasets), got {value!r}.")
+        mounts.append(FilesystemMount(fs_id=int(fs), mount_dir=folder or None))
+    return mounts
+
+
+def container_fs(requested: list[FilesystemMount]) -> int | None:
+    """Return the one filesystem ID a container takes from --fs, or None when none was given."""
+    if len(requested) > 1:
+        render.die("A container takes one filesystem.")
+    if requested and requested[0].mount_dir not in (None, DEFAULT_MOUNT_DIR):
+        render.die(f"A container's filesystem is always at /home/{DEFAULT_MOUNT_DIR}.")
+    return requested[0].fs_id if requested else None
+
+
+def _ids(fs_ids: list[int]) -> str:
+    """Name filesystems for a message: "7", "7 and 8", "7, 8 and 9", or "no filesystems"."""
+    names = [str(i) for i in fs_ids]
+    if not names:
+        return "no filesystems"
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _too_many(fs_ids: list[int]) -> str:
+    return f"A VM can have up to {VM_FS_MAX} filesystems, and this would give it {len(fs_ids)}: {_ids(fs_ids)}."
+
+
+def merge_vm_fs(
+    inst: Instance, requested: list[FilesystemMount], remove: list[int], no_fs: bool
+) -> list[FilesystemMount]:
+    """Return the filesystems a VM has after resume: its own, less --remove-fs or --no-fs, plus --fs."""
+    current = {f.fs_id: f for f in inst.filesystems}
+    for fs_id in remove:
+        if fs_id not in current:
+            render.die(f"Filesystem {fs_id} is not on instance {inst.machine_id}. It has {_ids(list(current))}.")
+    merged = {} if no_fs else {i: f for i, f in current.items() if i not in remove}
+    for f in requested:
+        # --fs ID on a filesystem the VM has keeps its folder; --fs ID:FOLDER moves it.
+        if f.mount_dir is not None or f.fs_id not in merged:
+            merged[f.fs_id] = f
+    if len(merged) > VM_FS_MAX:
+        render.die(
+            f"{_too_many(list(merged))} It has {_ids(list(current))}. Attach fewer, or detach some with --remove-fs."
+        )
+    return fill_folders(list(merged.values()), inst.filesystems)
+
+
+def fs_change(before: list[FilesystemMount], after: list[FilesystemMount]) -> str:
+    """Describe the filesystems for the confirm prompt, marking each one kept, added, moved or removed."""
+    old = {f.fs_id: f.mount_dir for f in before}
+    parts = []
+    for f in after:
+        if f.fs_id not in old:
+            parts.append(f"{f.fs_id} /home/{f.mount_dir} (added)")
+        elif old[f.fs_id] != f.mount_dir:
+            parts.append(f"{f.fs_id} /home/{old[f.fs_id]} → /home/{f.mount_dir} (moved)")
+        else:
+            parts.append(f"{f.fs_id} /home/{f.mount_dir} (kept)")
+    kept = {f.fs_id for f in after}
+    parts += [f"{i} /home/{d} (removed)" for i, d in old.items() if i not in kept]
+    return "fs: " + (", ".join(parts) or "none")
+
+
 def resolve_vm_template(vm: bool, template: str, http_ports: str) -> str:
     """Validate the --vm/--template/--http-ports combination. VMs use the "vm" template."""
     if vm:
@@ -168,7 +253,8 @@ def instance_create(
     ] = "",
     script_id: Annotated[str | None, typer.Option("--script-id", help="Startup script ID to run on launch.")] = None,
     script_args: Annotated[str, typer.Option("--script-args", help="Arguments passed to startup script.")] = "",
-    fs_id: Annotated[int | None, typer.Option("--fs-id", help="Filesystem ID to attach.")] = None,
+    fs_id: Annotated[int | None, typer.Option("--fs-id", hidden=True)] = None,
+    fs: Annotated[list[str] | None, typer.Option("--fs", help=_FS_HELP)] = None,
     spot: Annotated[
         bool,
         typer.Option("--spot", help="Create a preemptible spot instance (GPU container, GPU VM, or CPU VM)."),
@@ -201,8 +287,6 @@ def instance_create(
             render.die("--http-ports is not supported with CPU VMs.")
         if script_id is not None or script_args:
             render.die("Startup scripts are not supported with CPU VMs.")
-        if fs_id is not None:
-            render.die("--fs-id is not supported with CPU VMs.")
 
     template = resolve_vm_template(vm, template, http_ports)
     if not cpu and gpu is None:
@@ -211,6 +295,13 @@ def instance_create(
         render.die("--vpc-id requires --vm. Containers cannot join a VPC.")
     if security_groups and not vm:
         render.die("--security-group requires --vm. Containers do not support security groups.")
+    if fs_id is not None and fs:
+        render.die("--fs-id cannot be used with --fs.")
+    requested = parse_fs(fs, fs_id)
+    if vm:
+        filesystems = fill_folders(requested) if (requested and fs_id is None) else None
+    else:
+        filesystems, fs_id = None, container_fs(requested)
 
     client = get_client() if cpu else None
     if security_groups and region is None and vpc_id is None:
@@ -252,8 +343,9 @@ def instance_create(
         details.append(f"script_id={script_id}")
     if script_args:
         details.append(f"script_args={script_args!r}")
-    if fs_id is not None:
-        details.append(f"fs_id={fs_id}")
+    if requested:
+        mounts = filesystems or [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
+        details.append("fs: " + ", ".join(f"{f.fs_id} /home/{f.mount_dir}" for f in mounts))
     if vpc_id:
         details.append(f"vpc={vpc_id}")
     if security_groups:
@@ -283,6 +375,7 @@ def instance_create(
             script_id=script_id,
             script_args=script_args,
             fs_id=fs_id,
+            filesystems=filesystems,
             is_spot=spot,
             vpc_id=vpc_id,
             # An empty list would leave the VM open to all traffic. None means the default group.
@@ -372,7 +465,19 @@ def instance_resume(
     script_args: Annotated[
         str | None, typer.Option("--script-args", help="Arguments passed to startup script.")
     ] = None,
-    fs_id: Annotated[int | None, typer.Option("--fs-id", help="Filesystem ID to attach.")] = None,
+    fs_id: Annotated[int | None, typer.Option("--fs-id", hidden=True)] = None,
+    fs: Annotated[list[str] | None, typer.Option("--fs", help=_RESUME_FS_HELP)] = None,
+    remove_fs: Annotated[
+        list[int] | None, typer.Option("--remove-fs", help="Detach this filesystem from the VM. Repeatable.")
+    ] = None,
+    no_fs: Annotated[
+        bool,
+        typer.Option(
+            "--no-fs",
+            help="Detach all filesystems from the VM. Together with --fs, attach only those; "
+            "one the VM already had keeps its folder.",
+        ),
+    ] = False,
     spot: Annotated[
         bool,
         typer.Option(
@@ -390,15 +495,54 @@ def instance_resume(
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
-    """Resume a paused instance. Optionally swap GPU, expand storage, or rename."""
+    """Resume a paused instance. Optionally swap GPU, expand storage, rename, or change filesystems."""
     cli_options.apply_command_options(json_output=json_output, yes=yes)
+    if (vcpus is None) != (ram is None):
+        render.die("CPU VM sizing requires both --vcpus and --ram.")
+    remove_fs = remove_fs or []
+    if fs_id is not None and (fs or remove_fs or no_fs):
+        render.die("--fs-id cannot be used with --fs, --remove-fs or --no-fs.")
+    requested = parse_fs(fs, fs_id)
+    # Checks that need no instance run first. Folder rules wait: a container takes no folder but jl_fs.
+    check_repeats(requested)
+    if no_fs and len(requested) > VM_FS_MAX:
+        render.die(f"{_too_many([f.fs_id for f in requested])} Attach fewer.")
+    if no_fs and remove_fs:
+        render.die("--remove-fs cannot be used with --no-fs.")
+    for f in requested:
+        if f.fs_id in remove_fs:
+            render.die(f"Filesystem {f.fs_id} can't be both removed and attached.")
+    filesystems: list[FilesystemMount] | None = None
+    fs_line = None
+    client: Client | None = None
+    if requested or remove_fs or no_fs:
+        client = get_client()
+        with render.spinner("Checking instance..."):
+            inst = client.instances.get(machine_id)
+        if inst.status == "Preempting":
+            render.die(
+                f"Instance {machine_id} is currently preempting and pausing. "
+                f"Wait until status is Paused, then run: jl resume {machine_id}"
+            )
+        if inst.status != "Paused":
+            render.die(f"Can only resume a Paused instance (current status: {inst.status})")
+        if inst.cluster_id:
+            render.die(CLUSTER_FS_RESUME_ERROR)
+        if inst.template == "vm" and fs_id is None:
+            filesystems = merge_vm_fs(inst, requested, remove_fs, no_fs)
+            fs_line = fs_change(inst.filesystems, filesystems)
+        else:
+            # A container, or --fs-id on a VM, which keeps its meaning for existing scripts:
+            # only this filesystem, at /home/jl_fs.
+            if remove_fs or no_fs:
+                render.die("--remove-fs and --no-fs are only for VMs. Use --fs to replace a container's filesystem.")
+            fs_id = container_fs(requested)
+            fs_line = fs_change(inst.filesystems, [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)])
     changes: list[str] = []
     if gpu:
         changes.append(f"gpu={gpu}")
     if num_gpus is not None:
         changes.append(f"num_gpus={num_gpus}")
-    if (vcpus is None) != (ram is None):
-        render.die("CPU VM sizing requires both --vcpus and --ram.")
     if vcpus is not None and ram is not None:
         changes.append(f"cpu={vcpus} vCPU / {ram}GB RAM")
     if storage is not None:
@@ -411,8 +555,8 @@ def instance_resume(
         changes.append(f"script_id={script_id}")
     if script_args is not None:
         changes.append(f"script_args={script_args!r}")
-    if fs_id is not None:
-        changes.append(f"fs_id={fs_id}")
+    if fs_line:
+        changes.append(fs_line)
     if spot:
         changes.append("spot=true")
     if vpc_id:
@@ -422,7 +566,8 @@ def instance_resume(
     if not render.confirm(f"Resume instance {machine_id} with {details}?", skip=state.yes):
         raise typer.Exit()
 
-    client = get_client()
+    if client is None:
+        client = get_client()
     with render.spinner("Resuming instance..."):
         inst = client.instances.resume(
             machine_id,
@@ -436,6 +581,7 @@ def instance_resume(
             script_id=script_id,
             script_args=script_args,
             fs_id=fs_id,
+            filesystems=filesystems,
             is_spot=spot if option_was_explicit("spot") else None,
             vpc_id=vpc_id,
         )

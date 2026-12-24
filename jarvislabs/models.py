@@ -13,6 +13,7 @@ from typing import Annotated, Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
+from jarvislabs.constants import DEFAULT_MOUNT_DIR
 from jarvislabs.regions import region_code
 
 # Region fields serialize their internal id to a display code (IN1/IN2/IN3) in
@@ -77,6 +78,17 @@ class Filesystem(BaseModel):
     fs_name: str | None = None
     storage: int | None = None
     region: OptionalRegionCode = None
+
+
+class FilesystemMount(BaseModel):
+    """A filesystem on a VM and the folder under /home/ where it appears.
+
+    When creating or resuming, leave mount_dir as None to get a default folder; on resume, a filesystem
+    the VM has keeps its folder.
+    """
+
+    fs_id: int
+    mount_dir: str | None = None
 
 
 # ── VPCs ─────────────────────────────────────────────────────────────────────
@@ -358,6 +370,7 @@ class Instance(BaseModel):
     framework_id: str | None = None
     version: str | None = None
     fs_id: int | None = None
+    filesystems: list[FilesystemMount] = Field(default_factory=list)
     num_gpus: int | None = None
     url: str | None = None
     ssh_command: str | None = Field(default=None, validation_alias=AliasChoices("ssh_command", "ssh_str"))
@@ -378,8 +391,14 @@ class Instance(BaseModel):
     public_ip: str | None = None
     private_ip: str | None = None
     vpc_id: str | None = None
+    cluster_id: str | None = None
     http_ports: str | None = None
     region: OptionalRegionCode = None
+
+    @field_validator("filesystems", mode="before")
+    @classmethod
+    def _coerce_filesystems(cls, v: Any) -> Any:
+        return [] if v is None else v
 
     @field_validator("ram", "storage_gb", "cores", mode="before")
     @classmethod
@@ -390,6 +409,13 @@ class Instance(BaseModel):
             v = re.sub(r"[a-zA-Z]+$", "", v.strip())
             return int(v) if v else None
         return int(v)
+
+    @model_validator(mode="after")
+    def read_fs_id_as_filesystems(self) -> Instance:
+        # An instance with fs_id but no filesystems has that filesystem at /home/jl_fs.
+        if not self.filesystems and self.fs_id is not None:
+            self.filesystems = [FilesystemMount(fs_id=self.fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
+        return self
 
     @model_validator(mode="after")
     def normalize_connection_details(self) -> Instance:

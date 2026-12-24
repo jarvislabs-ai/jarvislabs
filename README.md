@@ -171,6 +171,7 @@ jl download <id> /home/results.csv  # Download files
 jl ssh-key add ~/.ssh/id_ed25519.pub --name "my-key"
 jl scripts add ./setup.sh --name "install-deps"
 jl filesystem create --name "datasets" --storage 200
+jl create --gpu A100-80GB --vm --fs <fs_id>:datasets  # Attach up to 3 filesystems to a VM
 jl vpc create my-net --cidr 10.50.0.0/24 --region IN1
 jl ib-cluster fabrics
 jl get <id>                  # Shows Jupyter + exposed port URLs

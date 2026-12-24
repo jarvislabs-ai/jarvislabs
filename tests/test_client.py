@@ -58,6 +58,7 @@ def _mock_existing_instance():
         storage_gb=40,
         is_reserved=True,
         fs_id=None,
+        cluster_id=None,
         template="pytorch",
         region="india-noida-01",
         status="Paused",
