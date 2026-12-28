@@ -7,6 +7,7 @@ import pytest
 from rich.console import Console
 
 from jarvislabs.cli import render
+from jarvislabs.constants import LEGACY_MOUNT_PATH, VM_MOUNT_ROOT
 from jarvislabs.models import ServerMetaGPU
 
 
@@ -73,6 +74,7 @@ def _make_inst(**overrides):
         "url": None,
         "vs_url": None,
         "endpoints": None,
+        "filesystems": [],
     }
     defaults.update(overrides)
     return SimpleNamespace(**defaults)
@@ -383,3 +385,15 @@ def test_confirm_text_is_not_read_as_markup(monkeypatch):
     monkeypatch.setattr(render, "console", console)
     assert render.confirm("Delete deployment [/]?") is False
     assert "Delete deployment [/]?" in buf.getvalue()
+
+
+def test_instance_detail_lists_each_filesystem_with_its_mount_path():
+    inst = _make_inst(
+        template="vm",
+        filesystems=[
+            SimpleNamespace(fs_id=7, mount_path=f"{VM_MOUNT_ROOT}data"),
+            SimpleNamespace(fs_id=8, mount_path=LEGACY_MOUNT_PATH),
+        ],
+    )
+
+    assert f"7 at {VM_MOUNT_ROOT}data, 8 at {LEGACY_MOUNT_PATH}" in _capture_detail(inst)

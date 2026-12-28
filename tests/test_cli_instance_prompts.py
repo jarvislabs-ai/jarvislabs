@@ -63,7 +63,7 @@ def test_instance_create_prompt_lists_script_fields_when_provided(monkeypatch):
 
     assert (
         captured["msg"]
-        == "Create instance (gpu=2x RTX5000, template=pytorch, storage=60GB, name='train-job', script_id=11, script_args='--foo bar', fs_id=7)?"
+        == "Create instance (gpu=2x RTX5000, template=pytorch, storage=60GB, name='train-job', script_id=11, script_args='--foo bar', fs: 7 /home/jl_fs)?"
     )
 
 
@@ -344,10 +344,9 @@ def test_instance_resume_prompt_includes_script_changes(monkeypatch):
             http_ports="",
             script_id="9",
             script_args="--dry-run",
-            fs_id=12,
         )
 
-    assert captured["msg"] == "Resume instance 42 with script_id=9, script_args='--dry-run', fs_id=12?"
+    assert captured["msg"] == "Resume instance 42 with script_id=9, script_args='--dry-run'?"
 
 
 def test_instance_rename_prompt(monkeypatch):

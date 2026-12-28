@@ -46,6 +46,9 @@ DEFAULT_TEMPLATE = "pytorch"
 DEFAULT_NUM_GPUS = 1
 DEFAULT_STORAGE_GB = 100
 DEFAULT_INSTANCE_NAME = "Name me"
+DEFAULT_MOUNT_DIR = "jl_fs"
+VM_MOUNT_ROOT = "/home/jl_filesystems/"
+LEGACY_MOUNT_PATH = "/home/jl_fs"
 
 # ── Serverless deployments ─────────────────────────────────────────────────────
 

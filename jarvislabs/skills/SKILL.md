@@ -56,7 +56,7 @@ If the choice changes what the user pays and they did not say what they want, as
 - **GPU VM** (`jl create --gpu <type> --vm`). A full virtual machine that you reach over SSH only. It keeps its persistent disks when you pause it. Local NVMe storage is wiped.
 - **CPU VM** (`jl create --vm --cpu`). For work that needs no GPU. If you leave out `--vcpus` and `--ram`, you get the smallest plan. If you set one of them, set both.
 
-Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers, and CPU VMs cannot attach filesystems. `--spot` works on GPU containers, GPU VMs, and CPU VMs (not InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
+Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers. `--spot` works on GPU containers, GPU VMs, and CPU VMs (not InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
 
 ### Before you create one
 
@@ -124,7 +124,7 @@ What a pause keeps:
 
 ### Filesystems, startup scripts and private networks
 
-**Filesystems** (`jl filesystem`) are shared disks that exist apart from any instance. Attach one with `--fs-id` on create or resume. It appears at `/home/jl_fs`. A filesystem works only with instances in its own region. Its size can only grow, and `jl filesystem edit` can return a new `fs_id`, so use the ID that it returns. You pay for a filesystem's full size for as long as it exists, even when no instance uses it.
+**Filesystems** (`jl filesystem`) are shared disks that exist apart from any instance. Attach one with `--fs ID` on create or resume. A container takes one, at `/home/jl_fs`; on resume, `--fs` replaces it. A VM takes up to three: repeat `--fs`, and give each a folder with `--fs ID:FOLDER` to mount it at `/home/jl_filesystems/FOLDER` (without one it mounts at `/home/jl_filesystems/fs_ID`). On a VM's resume, `--fs` adds a filesystem, or moves one the VM has to `/home/jl_filesystems/FOLDER`, while other attached filesystems keep their current mount path (including legacy `/home/jl_fs` until moved or detached). `--remove-fs ID` detaches one, and `--no-fs` detaches them all; together with `--fs`, the VM gets only those, and one it already had keeps its current mount path. Cluster nodes take one filesystem, at `/home/jl_fs`. A filesystem works only with instances in its own region. Its size can only grow, and `jl filesystem edit` can return a new `fs_id`, so use the ID that it returns. You pay for a filesystem's full size for as long as it exists, even when no instance uses it.
 
 **Startup scripts** (`jl scripts`) run every time a GPU container starts. They do not run on VMs. Attach one with `--script-id` on create or resume. They are the place for system setup that a container loses on pause.
 
