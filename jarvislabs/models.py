@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
-from jarvislabs.constants import DEFAULT_MOUNT_DIR
+from jarvislabs.constants import LEGACY_MOUNT_PATH
 from jarvislabs.regions import region_code
 
 # Region fields serialize their internal id to a display code (IN1/IN2/IN3) in
@@ -81,14 +81,15 @@ class Filesystem(BaseModel):
 
 
 class FilesystemMount(BaseModel):
-    """A filesystem on a VM and the folder under /home/ where it appears.
+    """A filesystem on a VM and the path where it is mounted.
 
-    When creating or resuming, leave mount_dir as None to get a default folder; on resume, a filesystem
-    the VM has keeps its folder.
+    When creating or resuming, leave mount_path as None to get the default path
+    (/home/jl_filesystems/fs_<fs_id>); on resume, a filesystem the VM already
+    has keeps its mount_path.
     """
 
     fs_id: int
-    mount_dir: str | None = None
+    mount_path: str | None = None
 
 
 # ── VPCs ─────────────────────────────────────────────────────────────────────
@@ -414,7 +415,7 @@ class Instance(BaseModel):
     def read_fs_id_as_filesystems(self) -> Instance:
         # An instance with fs_id but no filesystems has that filesystem at /home/jl_fs.
         if not self.filesystems and self.fs_id is not None:
-            self.filesystems = [FilesystemMount(fs_id=self.fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
+            self.filesystems = [FilesystemMount(fs_id=self.fs_id, mount_path=LEGACY_MOUNT_PATH)]
         return self
 
     @model_validator(mode="after")

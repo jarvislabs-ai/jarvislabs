@@ -171,7 +171,7 @@ jl download <id> /home/results.csv  # Download files
 jl ssh-key add ~/.ssh/id_ed25519.pub --name "my-key"
 jl scripts add ./setup.sh --name "install-deps"
 jl filesystem create --name "datasets" --storage 200
-jl create --gpu A100-80GB --vm --fs <fs_id>:datasets  # Attach up to 3 filesystems to a VM
+jl create --gpu A100-80GB --vm --fs <fs_id>:datasets  # Mount at /home/jl_filesystems/datasets (up to 3 on a VM)
 jl vpc create my-net --cidr 10.50.0.0/24 --region IN1
 jl ib-cluster fabrics
 jl get <id>                  # Shows Jupyter + exposed port URLs
@@ -211,6 +211,10 @@ with Client() as client:
     # Manage startup scripts
     client.scripts.add(script="#!/bin/bash\npip install wandb", name="setup")
 ```
+
+### Filesystems
+
+Attach shared storage with `--fs ID` on create or resume. A VM takes up to 3 filesystems: `--fs ID` mounts at `/home/jl_filesystems/fs_ID`, and `--fs ID:FOLDER` mounts at `/home/jl_filesystems/FOLDER`. On resume, existing VM filesystems keep their current mount path (including legacy `/home/jl_fs`) until moved with `--fs ID:FOLDER` or detached with `--remove-fs` / `--no-fs`. Containers and InfiniBand cluster nodes mount one filesystem at `/home/jl_fs`.
 
 ### VPCs (private networking for VMs)
 

@@ -7,6 +7,7 @@ import pytest
 from rich.console import Console
 
 from jarvislabs.cli import render
+from jarvislabs.constants import LEGACY_MOUNT_PATH, VM_MOUNT_ROOT
 from jarvislabs.models import ServerMetaGPU
 
 
@@ -386,10 +387,13 @@ def test_confirm_text_is_not_read_as_markup(monkeypatch):
     assert "Delete deployment [/]?" in buf.getvalue()
 
 
-def test_instance_detail_lists_each_filesystem_with_its_folder():
+def test_instance_detail_lists_each_filesystem_with_its_mount_path():
     inst = _make_inst(
         template="vm",
-        filesystems=[SimpleNamespace(fs_id=7, mount_dir="data"), SimpleNamespace(fs_id=8, mount_dir="jl_fs")],
+        filesystems=[
+            SimpleNamespace(fs_id=7, mount_path=f"{VM_MOUNT_ROOT}data"),
+            SimpleNamespace(fs_id=8, mount_path=LEGACY_MOUNT_PATH),
+        ],
     )
 
-    assert "7 at /home/data, 8 at /home/jl_fs" in _capture_detail(inst)
+    assert f"7 at {VM_MOUNT_ROOT}data, 8 at {LEGACY_MOUNT_PATH}" in _capture_detail(inst)

@@ -8,15 +8,16 @@ from typing import TYPE_CHECKING
 
 from jarvislabs.constants import (
     DEFAULT_INSTANCE_NAME,
-    DEFAULT_MOUNT_DIR,
     DEFAULT_NUM_GPUS,
     DEFAULT_POLL_TIMEOUT_S,
     DEFAULT_REGION,
     DEFAULT_STORAGE_GB,
     DEFAULT_TEMPLATE,
     FETCH_RETRY_INTERVAL_S,
+    LEGACY_MOUNT_PATH,
     POLL_INTERVAL_S,
     RETRY_STATUS_CODES,
+    VM_MOUNT_ROOT,
 )
 from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
 from jarvislabs.models import FilesystemMount, Instance, InstanceListResponse, StatusResponse
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
 _INSTANCE_NAME_RE = re.compile(r"[a-zA-Z0-9 _-]+\Z")
 _MOUNT_DIR_RE = re.compile(r"[a-zA-Z0-9_-]+\Z")
 MOUNT_DIR_MAX_LENGTH = 33
-RESERVED_MOUNT_DIRS = frozenset({"ubuntu"})
 VM_FS_MAX = 3
 CLUSTER_FS_RESUME_ERROR = "Cluster nodes keep their cluster filesystem and cannot change filesystems on resume."
 
@@ -120,13 +120,21 @@ def _ensure_filesystems_exist(transport: Transport, fs_ids: Iterable[int], regio
             )
 
 
-def _validate_mount_dir(name: str) -> None:
-    if not _MOUNT_DIR_RE.fullmatch(name):
-        raise ValidationError(f"The folder name '{name}' can only use letters, digits, '_' and '-'.")
-    if len(name) > MOUNT_DIR_MAX_LENGTH:
-        raise ValidationError(f"The folder name '{name}' is longer than {MOUNT_DIR_MAX_LENGTH} characters.")
-    if name in RESERVED_MOUNT_DIRS:
-        raise ValidationError(f"The folder /home/{name} is used by the VM itself. Choose another name.")
+def _validate_mount_path(fs_id: int, mount_path: str, current_paths: dict[int, str | None]) -> None:
+    if mount_path == LEGACY_MOUNT_PATH:
+        if current_paths.get(fs_id) != LEGACY_MOUNT_PATH:
+            raise ValidationError(
+                f"New VM filesystems mount under {VM_MOUNT_ROOT}; "
+                f"{LEGACY_MOUNT_PATH} cannot be used for filesystem {fs_id}."
+            )
+        return
+    if not mount_path.startswith(VM_MOUNT_ROOT):
+        raise ValidationError(f"VM filesystem mount_path must start with {VM_MOUNT_ROOT}, got {mount_path!r}.")
+    folder = mount_path[len(VM_MOUNT_ROOT) :]
+    if not _MOUNT_DIR_RE.fullmatch(folder):
+        raise ValidationError(f"The folder name '{folder}' can only use letters, digits, '_' and '-'.")
+    if len(folder) > MOUNT_DIR_MAX_LENGTH:
+        raise ValidationError(f"The folder name '{folder}' is longer than {MOUNT_DIR_MAX_LENGTH} characters.")
 
 
 def check_repeats(requested: list[FilesystemMount]) -> None:
@@ -140,39 +148,48 @@ def check_repeats(requested: list[FilesystemMount]) -> None:
         seen_ids.add(f.fs_id)
 
 
-def _check_folders(folders: list[str]) -> None:
+def _check_mount_paths(
+    mounts: Iterable[tuple[int, str]],
+    current_paths: dict[int, str | None],
+) -> None:
     seen: set[str] = set()
-    for folder in folders:
-        _validate_mount_dir(folder)
-        if folder.lower() in seen:
-            raise ValidationError(f"Two filesystems can't use the same folder, /home/{folder.lower()}.")
-        seen.add(folder.lower())
+    for fs_id, mount_path in mounts:
+        _validate_mount_path(fs_id, mount_path, current_paths)
+        lowered = mount_path.lower()
+        if lowered in seen:
+            raise ValidationError(f"Two filesystems can't use the same mount path, {lowered}.")
+        seen.add(lowered)
 
 
 def fill_folders(requested: list[FilesystemMount], current: Iterable[FilesystemMount] = ()) -> list[FilesystemMount]:
-    """Return the requested filesystems with each folder filled in and checked.
+    """Return the requested filesystems with each mount path filled in and checked.
 
-    A filesystem without a folder keeps the folder it has on this VM (current), or
-    else gets /home/jl_fs, or /home/jl_fs_<fs_id> when jl_fs is taken.
+    A filesystem without a mount_path keeps the path it has on this VM (current), or
+    else gets /home/jl_filesystems/fs_<fs_id>.
     """
     if len(requested) > VM_FS_MAX:
         raise ValidationError(f"A VM can have up to {VM_FS_MAX} filesystems.")
     check_repeats(requested)
-    _check_folders([f.mount_dir for f in requested if f.mount_dir is not None])
-    current_dirs = {f.fs_id: f.mount_dir for f in current}
-    dirs = {f.fs_id: f.mount_dir if f.mount_dir is not None else current_dirs.get(f.fs_id) for f in requested}
-    used = {d.lower() for d in dirs.values() if d is not None}
-    for fs_id, folder in dirs.items():
-        if folder is None:
-            folder = DEFAULT_MOUNT_DIR if DEFAULT_MOUNT_DIR not in used else f"{DEFAULT_MOUNT_DIR}_{fs_id}"
-            if folder in used:
+    current_paths = {f.fs_id: f.mount_path for f in current}
+    _check_mount_paths(
+        [(f.fs_id, f.mount_path) for f in requested if f.mount_path is not None],
+        current_paths,
+    )
+    paths = {f.fs_id: f.mount_path if f.mount_path is not None else current_paths.get(f.fs_id) for f in requested}
+    used = {p.lower() for p in paths.values() if p is not None}
+    resolved: dict[int, str] = {}
+    for fs_id, mount_path in paths.items():
+        if mount_path is None:
+            default_path = f"{VM_MOUNT_ROOT}fs_{fs_id}"
+            if default_path.lower() in used:
                 raise ValidationError(
-                    f"Give filesystem {fs_id} its own folder (mount_dir; with jl, --fs {fs_id}:FOLDER)."
+                    f"Give filesystem {fs_id} its own folder (mount_path; with jl, --fs {fs_id}:FOLDER)."
                 )
-            dirs[fs_id] = folder
-            used.add(folder)
-    _check_folders(list(dirs.values()))
-    return [FilesystemMount(fs_id=fs_id, mount_dir=folder) for fs_id, folder in dirs.items()]
+            mount_path = default_path
+            used.add(default_path.lower())
+        resolved[fs_id] = mount_path
+    _check_mount_paths(resolved.items(), current_paths)
+    return [FilesystemMount(fs_id=fs_id, mount_path=path) for fs_id, path in resolved.items()]
 
 
 def _prepare_create_filesystems(
@@ -180,7 +197,7 @@ def _prepare_create_filesystems(
     requested: list[FilesystemMount],
     region: str,
 ) -> list[FilesystemMount]:
-    """Fill folders for VM create and check each filesystem exists in region."""
+    """Fill mount paths for VM create and check each filesystem exists in region."""
     mounts = fill_folders(requested)
     if mounts:
         _ensure_filesystems_exist(transport, [f.fs_id for f in mounts], region)
@@ -188,14 +205,14 @@ def _prepare_create_filesystems(
 
 
 def _format_mounts(mounts: Iterable[FilesystemMount]) -> str:
-    parts = [f"{m.fs_id} /home/{m.mount_dir}" if m.mount_dir else str(m.fs_id) for m in mounts]
+    parts = [f"{m.fs_id} {m.mount_path}" if m.mount_path else str(m.fs_id) for m in mounts]
     return ", ".join(parts) if parts else "none"
 
 
 def _verify_vm_filesystems(instance: Instance, requested: list[FilesystemMount]) -> None:
     """Raise APIError if attached filesystems differ from what was requested."""
-    expected = {(m.fs_id, m.mount_dir) for m in requested}
-    actual = {(m.fs_id, m.mount_dir) for m in instance.filesystems}
+    expected = {(m.fs_id, m.mount_path) for m in requested}
+    actual = {(m.fs_id, m.mount_path) for m in instance.filesystems}
     if actual != expected:
         raise APIError(
             0,
@@ -300,8 +317,10 @@ class Instances:
     ) -> Instance:
         """Create a GPU instance by default, or a CPU VM when cpu=True.
 
-        filesystems attaches up to three filesystems to a VM, each at its own folder
-        under /home/. fs_id attaches one, at /home/jl_fs.
+        filesystems attaches up to three filesystems to a VM under
+        /home/jl_filesystems/ (default: /home/jl_filesystems/fs_<id>). fs_id
+        attaches one (at /home/jl_fs on containers and GPU VMs, or
+        /home/jl_filesystems/fs_<id> on CPU VMs).
 
         The CLI and SDK both use this as their main create entrypoint. CPU VMs
         use a different backend endpoint, so cpu=True explicitly routes into
@@ -396,7 +415,7 @@ class Instances:
             requested_mounts = _prepare_create_filesystems(self._t, filesystems, region)
             payload["filesystems"] = [f.model_dump() for f in requested_mounts]
         elif template == "vm" and fs_id is not None:
-            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
+            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_path=LEGACY_MOUNT_PATH)]
 
         base_url = region_base_url(region)
         resp = self._t.request(
@@ -535,7 +554,10 @@ class Instances:
         For containers, ``is_spot=None`` defaults to On-Demand (``False``).
 
         On a VM, filesystems=None keeps its filesystems, a list replaces them and []
-        removes them all. fs_id replaces them all with that one, at /home/jl_fs.
+        removes them all. Existing filesystems keep their mount_path (including
+        /home/jl_fs) unless moved under /home/jl_filesystems/. fs_id replaces them
+        all with that one (at /home/jl_fs on containers and GPU VMs, or
+        /home/jl_filesystems/fs_<id> on CPU VMs).
         Cluster nodes cannot change filesystems on resume.
         """
         instance = _get_instance(self._t, machine_id)
@@ -577,10 +599,8 @@ class Instances:
                 ram=ram,
                 is_spot=is_spot,
                 vpc_id=vpc_id,
-                # fs_id on a VM means: only this filesystem, at /home/jl_fs.
-                filesystems=filesystems
-                if fs_id is None
-                else [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)],
+                # fs_id on a CPU VM replaces its filesystems with only this one.
+                filesystems=filesystems if fs_id is None else [FilesystemMount(fs_id=fs_id)],
             )
 
         effective_is_spot = _vm_resume_spot(instance, is_spot) if is_vm else bool(is_spot)
@@ -643,7 +663,7 @@ class Instances:
             requested_mounts = fill_folders(filesystems, instance.filesystems)
             payload["filesystems"] = [f.model_dump() for f in requested_mounts]
         elif is_vm and fs_id is not None:
-            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
+            requested_mounts = [FilesystemMount(fs_id=fs_id, mount_path=LEGACY_MOUNT_PATH)]
 
         resp = self._t.request(
             "POST",

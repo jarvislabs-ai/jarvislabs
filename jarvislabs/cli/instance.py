@@ -19,9 +19,11 @@ from jarvislabs.constants import (
     DEFAULT_NUM_GPUS,
     DEFAULT_STORAGE_GB,
     DEFAULT_TEMPLATE,
+    LEGACY_MOUNT_PATH,
+    VM_MOUNT_ROOT,
 )
 from jarvislabs.exceptions import SSHError, ValidationError
-from jarvislabs.instances import CLUSTER_FS_RESUME_ERROR, VM_FS_MAX, check_repeats, fill_folders
+from jarvislabs.instances import CLUSTER_FS_RESUME_ERROR, VM_FS_MAX, check_repeats, fill_folders, is_cpu_vm
 from jarvislabs.models import FilesystemMount
 from jarvislabs.ssh import (
     build_remote_shell_command,
@@ -37,12 +39,14 @@ if TYPE_CHECKING:
 
 _MACHINE_PANEL = "Machine Management"
 _FS_HELP = (
-    "Filesystem to attach, as ID or, on a VM, ID:FOLDER. It appears at /home/FOLDER; with no folder, at "
-    "/home/jl_fs, or /home/jl_fs_ID when that is taken. A VM takes up to 3: repeat --fs."
+    f"Filesystem to attach, as ID or, on a VM, ID:FOLDER. On a VM it mounts at {VM_MOUNT_ROOT}FOLDER "
+    f"(default: {VM_MOUNT_ROOT}fs_ID); repeat --fs for up to 3. On a container it mounts at {LEGACY_MOUNT_PATH}."
 )
 _RESUME_FS_HELP = (
-    "Filesystem to attach, as ID or, on a VM, ID:FOLDER. On a VM it adds this filesystem, or moves one the VM "
-    "has to FOLDER, and keeps the rest. On a container it replaces the filesystem."
+    "Filesystem to attach, as ID or, on a VM, ID:FOLDER. On a VM it adds this filesystem at "
+    f"{VM_MOUNT_ROOT}FOLDER (default: {VM_MOUNT_ROOT}fs_ID), or moves an attached one to "
+    f"{VM_MOUNT_ROOT}FOLDER; other attached filesystems keep their current paths (including {LEGACY_MOUNT_PATH}). "
+    f"On a container it replaces the filesystem at {LEGACY_MOUNT_PATH}."
 )
 _ACCESS_PANEL = "Remote Access"
 
@@ -123,7 +127,7 @@ def parse_fs(values: list[str] | None, fs_id: int | None = None) -> list[Filesys
         fs, sep, folder = value.partition(":")
         if not re.fullmatch(r"[0-9]+", fs) or (sep and not folder):
             render.die(f"--fs takes ID or ID:FOLDER (e.g. --fs 7:datasets), got {value!r}.")
-        mounts.append(FilesystemMount(fs_id=int(fs), mount_dir=folder or None))
+        mounts.append(FilesystemMount(fs_id=int(fs), mount_path=f"{VM_MOUNT_ROOT}{folder}" if folder else None))
     return mounts
 
 
@@ -131,8 +135,8 @@ def container_fs(requested: list[FilesystemMount]) -> int | None:
     """Return the one filesystem ID a container takes from --fs, or None when none was given."""
     if len(requested) > 1:
         render.die("A container takes one filesystem.")
-    if requested and requested[0].mount_dir not in (None, DEFAULT_MOUNT_DIR):
-        render.die(f"A container's filesystem is always at /home/{DEFAULT_MOUNT_DIR}.")
+    if requested and requested[0].mount_path not in (None, LEGACY_MOUNT_PATH, f"{VM_MOUNT_ROOT}{DEFAULT_MOUNT_DIR}"):
+        render.die(f"A container's filesystem is always at {LEGACY_MOUNT_PATH}.")
     return requested[0].fs_id if requested else None
 
 
@@ -158,8 +162,8 @@ def merge_vm_fs(
             render.die(f"Filesystem {fs_id} is not on instance {inst.machine_id}. It has {_ids(list(current))}.")
     merged = {} if no_fs else {i: f for i, f in current.items() if i not in remove}
     for f in requested:
-        # --fs ID on a filesystem the VM has keeps its folder; --fs ID:FOLDER moves it.
-        if f.mount_dir is not None or f.fs_id not in merged:
+        # --fs ID on a filesystem the VM has keeps its mount path; --fs ID:FOLDER moves it.
+        if f.mount_path is not None or f.fs_id not in merged:
             merged[f.fs_id] = f
     if len(merged) > VM_FS_MAX:
         render.die(
@@ -170,17 +174,17 @@ def merge_vm_fs(
 
 def fs_change(before: list[FilesystemMount], after: list[FilesystemMount]) -> str:
     """Describe the filesystems for the confirm prompt, marking each one kept, added, moved or removed."""
-    old = {f.fs_id: f.mount_dir for f in before}
+    old = {f.fs_id: f.mount_path for f in before}
     parts = []
     for f in after:
         if f.fs_id not in old:
-            parts.append(f"{f.fs_id} /home/{f.mount_dir} (added)")
-        elif old[f.fs_id] != f.mount_dir:
-            parts.append(f"{f.fs_id} /home/{old[f.fs_id]} → /home/{f.mount_dir} (moved)")
+            parts.append(f"{f.fs_id} {f.mount_path} (added)")
+        elif old[f.fs_id] != f.mount_path:
+            parts.append(f"{f.fs_id} {old[f.fs_id]} → {f.mount_path} (moved)")
         else:
-            parts.append(f"{f.fs_id} /home/{f.mount_dir} (kept)")
+            parts.append(f"{f.fs_id} {f.mount_path} (kept)")
     kept = {f.fs_id for f in after}
-    parts += [f"{i} /home/{d} (removed)" for i, d in old.items() if i not in kept]
+    parts += [f"{i} {p} (removed)" for i, p in old.items() if i not in kept]
     return "fs: " + (", ".join(parts) or "none")
 
 
@@ -344,8 +348,10 @@ def instance_create(
     if script_args:
         details.append(f"script_args={script_args!r}")
     if requested:
-        mounts = filesystems or [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)]
-        details.append("fs: " + ", ".join(f"{f.fs_id} /home/{f.mount_dir}" for f in mounts))
+        mounts = filesystems or (
+            fill_folders(requested) if cpu else [FilesystemMount(fs_id=fs_id, mount_path=LEGACY_MOUNT_PATH)]
+        )
+        details.append("fs: " + ", ".join(f"{f.fs_id} {f.mount_path}" for f in mounts))
     if vpc_id:
         details.append(f"vpc={vpc_id}")
     if security_groups:
@@ -475,7 +481,7 @@ def instance_resume(
         typer.Option(
             "--no-fs",
             help="Detach all filesystems from the VM. Together with --fs, attach only those; "
-            "one the VM already had keeps its folder.",
+            "one the VM already had keeps its mount path.",
         ),
     ] = False,
     spot: Annotated[
@@ -533,11 +539,16 @@ def instance_resume(
             fs_line = fs_change(inst.filesystems, filesystems)
         else:
             # A container, or --fs-id on a VM, which keeps its meaning for existing scripts:
-            # only this filesystem, at /home/jl_fs.
+            # only this filesystem (at /home/jl_fs on containers/GPU VMs, or default mount path on CPU VMs).
             if remove_fs or no_fs:
                 render.die("--remove-fs and --no-fs are only for VMs. Use --fs to replace a container's filesystem.")
             fs_id = container_fs(requested)
-            fs_line = fs_change(inst.filesystems, [FilesystemMount(fs_id=fs_id, mount_dir=DEFAULT_MOUNT_DIR)])
+            target_mounts = (
+                fill_folders([FilesystemMount(fs_id=fs_id)], inst.filesystems)
+                if is_cpu_vm(inst)
+                else [FilesystemMount(fs_id=fs_id, mount_path=LEGACY_MOUNT_PATH)]
+            )
+            fs_line = fs_change(inst.filesystems, target_mounts)
     changes: list[str] = []
     if gpu:
         changes.append(f"gpu={gpu}")

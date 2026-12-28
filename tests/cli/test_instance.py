@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from jarvislabs.cli import instance as cli_instance, state, update
 from jarvislabs.cli.app import app
+from jarvislabs.constants import LEGACY_MOUNT_PATH, VM_MOUNT_ROOT
 from jarvislabs.instances import Instances
 from jarvislabs.models import SSHKey
 from jarvislabs.ssh_keys import SSHKeys
@@ -62,13 +63,13 @@ def _paused(gpu_type="L4", template="vm", filesystems=(), cluster_id=None):
         "hdd": 100,
         "name": "vm",
         "fs_id": filesystems[0][0] if template != "vm" and filesystems else None,
-        "filesystems": [{"fs_id": i, "mount_dir": d} for i, d in filesystems],
+        "filesystems": [{"fs_id": i, "mount_path": p} for i, p in filesystems],
         "cluster_id": cluster_id,
     }
 
 
-VM_7_8 = _paused(filesystems=[(7, "jl_fs"), (8, "ckpt")])
-CONTAINER_7 = _paused(template="pytorch", filesystems=[(7, "jl_fs")])
+VM_7_8 = _paused(filesystems=[(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt")])
+CONTAINER_7 = _paused(template="pytorch", filesystems=[(7, LEGACY_MOUNT_PATH)])
 
 
 @pytest.fixture(autouse=True)
@@ -124,10 +125,10 @@ def _refused(monkeypatch, args, paused=VM_7_8):
 
 
 def _filesystems(body):
-    return [(f["fs_id"], f["mount_dir"]) for f in body["filesystems"]]
+    return [(f["fs_id"], f["mount_path"]) for f in body["filesystems"]]
 
 
-def test_vm_create_sends_each_filesystem_at_its_folder(monkeypatch):
+def test_vm_create_sends_each_filesystem_at_its_mount_path(monkeypatch):
     body, _ = _jl(monkeypatch, ["create", "--vm", "--gpu", "L4", "--region", "IN2", "--fs", "7", "--fs", "8:ckpt"])
 
     assert body == {
@@ -144,14 +145,23 @@ def test_vm_create_sends_each_filesystem_at_its_folder(monkeypatch):
         "script_args": "",
         "fs_id": None,
         "arguments": "",
-        "filesystems": [{"fs_id": 7, "mount_dir": "jl_fs"}, {"fs_id": 8, "mount_dir": "ckpt"}],
+        "filesystems": [
+            {"fs_id": 7, "mount_path": f"{VM_MOUNT_ROOT}fs_7"},
+            {"fs_id": 8, "mount_path": f"{VM_MOUNT_ROOT}ckpt"},
+        ],
     }
+
+
+def test_vm_create_allows_ubuntu_folder(monkeypatch):
+    body, _ = _jl(monkeypatch, ["create", "--vm", "--gpu", "L4", "--region", "IN2", "--fs", "7:ubuntu"])
+
+    assert _filesystems(body) == [(7, f"{VM_MOUNT_ROOT}ubuntu")]
 
 
 def test_cpu_vm_create_takes_fs(monkeypatch):
     body, _ = _jl(monkeypatch, ["create", "--vm", "--cpu", "--fs", "7", "--fs", "8"])
 
-    assert _filesystems(body) == [(7, "jl_fs"), (8, "jl_fs_8")]
+    assert _filesystems(body) == [(7, f"{VM_MOUNT_ROOT}fs_7"), (8, f"{VM_MOUNT_ROOT}fs_8")]
 
 
 def test_container_create_with_fs_sends_fs_id(monkeypatch):
@@ -163,7 +173,7 @@ def test_container_create_with_fs_sends_fs_id(monkeypatch):
 def test_container_create_refuses_a_folder(monkeypatch):
     out = _refused(monkeypatch, ["create", "--gpu", "L4", "--fs", "7:data"])
 
-    assert "A container's filesystem is always at /home/jl_fs." in out
+    assert f"A container's filesystem is always at {LEGACY_MOUNT_PATH}." in out
 
 
 def test_container_create_accepts_jl_fs_as_its_folder(monkeypatch):
@@ -196,7 +206,10 @@ def test_container_create_refuses_a_second_filesystem(monkeypatch):
     "args, expected",
     [
         (["create", "--vm", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"], {"fs_id": 7, "filesystems": None}),
-        (["create", "--vm", "--cpu", "--fs-id", "7"], {"filesystems": [{"fs_id": 7, "mount_dir": "jl_fs"}]}),
+        (
+            ["create", "--vm", "--cpu", "--fs-id", "7"],
+            {"filesystems": [{"fs_id": 7, "mount_path": f"{VM_MOUNT_ROOT}fs_7"}]},
+        ),
         (["create", "--gpu", "L4", "--region", "IN2", "--fs-id", "7"], {"fs_id": 7, "filesystems": None}),
     ],
     ids=["gpu_vm", "cpu_vm", "container"],
@@ -211,7 +224,10 @@ def test_fs_id_on_create_attaches_the_filesystem(monkeypatch, args, expected):
     "paused, expected",
     [
         (VM_7_8, {"fs_id": 9, "filesystems": None}),
-        (_paused("CPU", filesystems=[(7, "jl_fs")]), {"filesystems": [{"fs_id": 9, "mount_dir": "jl_fs"}]}),
+        (
+            _paused("CPU", filesystems=[(7, LEGACY_MOUNT_PATH)]),
+            {"filesystems": [{"fs_id": 9, "mount_path": f"{VM_MOUNT_ROOT}fs_9"}]},
+        ),
         (CONTAINER_7, {"fs_id": 9, "filesystems": None}),
     ],
     ids=["gpu_vm", "cpu_vm", "container"],
@@ -223,9 +239,9 @@ def test_fs_id_on_resume_replaces_the_filesystems(monkeypatch, paused, expected)
 
 
 def test_fs_id_on_a_vm_resume_shows_the_replace_in_the_prompt(monkeypatch):
-    line = _prompt(monkeypatch, ["resume", "10", "--fs-id", "8"], _paused(filesystems=[(7, "jl_fs")]))
+    line = _prompt(monkeypatch, ["resume", "10", "--fs-id", "8"], _paused(filesystems=[(7, LEGACY_MOUNT_PATH)]))
 
-    assert "fs: 8 /home/jl_fs (added), 7 /home/jl_fs (removed)?" in line
+    assert f"fs: 8 {LEGACY_MOUNT_PATH} (added), 7 {LEGACY_MOUNT_PATH} (removed)?" in line
 
 
 @pytest.mark.parametrize("flags", [["--fs", "9"], ["--remove-fs", "7"], ["--no-fs"]], ids=["fs", "remove_fs", "no_fs"])
@@ -271,24 +287,33 @@ def test_vm_resume_without_fs_flags_keeps_them(monkeypatch):
 @pytest.mark.parametrize(
     "flags, expected",
     [
-        # 7 and 8 stay where they are; 9 finds jl_fs taken.
-        (["--fs", "9"], [(7, "jl_fs"), (8, "ckpt"), (9, "jl_fs_9")]),
-        (["--fs", "9:data"], [(7, "jl_fs"), (8, "ckpt"), (9, "data")]),
-        (["--fs", "7:data"], [(7, "data"), (8, "ckpt")]),
-        (["--fs", "7"], [(7, "jl_fs"), (8, "ckpt")]),
-        (["--remove-fs", "8"], [(7, "jl_fs")]),
+        # 7 and 8 stay where they are; 9 gets /home/jl_filesystems/fs_9.
+        (["--fs", "9"], [(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt"), (9, f"{VM_MOUNT_ROOT}fs_9")]),
+        (["--fs", "9:data"], [(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt"), (9, f"{VM_MOUNT_ROOT}data")]),
+        # 7 stays at /home/jl_fs while 9 mounts at /home/jl_filesystems/jl_fs without clashing.
+        (["--fs", "9:jl_fs"], [(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt"), (9, f"{VM_MOUNT_ROOT}jl_fs")]),
+        # 7 moves off /home/jl_fs to /home/jl_filesystems/jl_fs.
+        (["--fs", "7:jl_fs"], [(7, f"{VM_MOUNT_ROOT}jl_fs"), (8, f"{VM_MOUNT_ROOT}ckpt")]),
+        (["--fs", "7:data"], [(7, f"{VM_MOUNT_ROOT}data"), (8, f"{VM_MOUNT_ROOT}ckpt")]),
+        (["--fs", "7"], [(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt")]),
+        (["--remove-fs", "8"], [(7, LEGACY_MOUNT_PATH)]),
         (["--remove-fs", "7", "--remove-fs", "8"], []),
         (["--no-fs"], []),
-        # The set starts empty, so 9 takes the default.
-        (["--no-fs", "--fs", "9"], [(9, "jl_fs")]),
+        (["--no-fs", "--fs", "9"], [(9, f"{VM_MOUNT_ROOT}fs_9")]),
         # 8 was on the VM, so it keeps ckpt.
-        (["--no-fs", "--fs", "8"], [(8, "ckpt")]),
-        # 7 frees jl_fs by moving, and 9 takes it.
-        (["--fs", "7:data", "--fs", "9"], [(7, "data"), (8, "ckpt"), (9, "jl_fs")]),
+        (["--no-fs", "--fs", "8"], [(8, f"{VM_MOUNT_ROOT}ckpt")]),
+        # 7 was on the VM at /home/jl_fs, so --no-fs --fs 7 preserves /home/jl_fs.
+        (["--no-fs", "--fs", "7"], [(7, LEGACY_MOUNT_PATH)]),
+        (
+            ["--fs", "7:data", "--fs", "9"],
+            [(7, f"{VM_MOUNT_ROOT}data"), (8, f"{VM_MOUNT_ROOT}ckpt"), (9, f"{VM_MOUNT_ROOT}fs_9")],
+        ),
     ],
     ids=[
         "add",
         "add_at_folder",
+        "add_jl_fs_alongside_legacy",
+        "move_legacy_to_jl_fs",
         "move",
         "repeat_keeps",
         "remove",
@@ -296,7 +321,8 @@ def test_vm_resume_without_fs_flags_keeps_them(monkeypatch):
         "no_fs",
         "no_fs_then_fs",
         "no_fs_then_known_fs",
-        "move_frees",
+        "no_fs_then_legacy_fs",
+        "move_and_add",
     ],
 )
 def test_vm_resume_merges_the_flags_into_its_filesystems(monkeypatch, flags, expected):
@@ -310,13 +336,17 @@ def test_vm_resume_keeps_a_filesystem_listed_only_as_fs_id(monkeypatch):
 
     body, _ = _jl(monkeypatch, ["resume", "10", "--fs", "9"], paused)
 
-    assert _filesystems(body) == [(7, "jl_fs"), (9, "jl_fs_9")]
+    assert _filesystems(body) == [(7, LEGACY_MOUNT_PATH), (9, f"{VM_MOUNT_ROOT}fs_9")]
 
 
 def test_cpu_vm_resume_takes_fs(monkeypatch):
-    body, _ = _jl(monkeypatch, ["resume", "10", "--fs", "9"], paused=_paused("CPU", filesystems=[(7, "jl_fs")]))
+    body, _ = _jl(
+        monkeypatch,
+        ["resume", "10", "--fs", "9"],
+        paused=_paused("CPU", filesystems=[(7, LEGACY_MOUNT_PATH)]),
+    )
 
-    assert _filesystems(body) == [(7, "jl_fs"), (9, "jl_fs_9")]
+    assert _filesystems(body) == [(7, LEGACY_MOUNT_PATH), (9, f"{VM_MOUNT_ROOT}fs_9")]
 
 
 @pytest.mark.parametrize(
@@ -329,7 +359,7 @@ def test_cpu_vm_resume_takes_fs(monkeypatch):
         ),
         (["--fs", "9:my data"], "can only use letters, digits, '_' and '-'"),
         (["--remove-fs", "9"], "Filesystem 9 is not on instance 10. It has 7 and 8."),
-        (["--fs", "9:ckpt"], "Two filesystems can't use the same folder, /home/ckpt."),
+        (["--fs", "9:ckpt"], f"Two filesystems can't use the same mount path, {VM_MOUNT_ROOT}ckpt."),
     ],
     ids=["over_3", "bad_folder", "remove_unknown", "folder_clash"],
 )
@@ -340,7 +370,7 @@ def test_vm_resume_refuses_before_the_prompt(monkeypatch, flags, message):
 
 
 def test_vm_resume_over_3_names_the_set_after_removals(monkeypatch):
-    paused = _paused(filesystems=[(7, "jl_fs"), (8, "ckpt"), (9, "data")])
+    paused = _paused(filesystems=[(7, LEGACY_MOUNT_PATH), (8, f"{VM_MOUNT_ROOT}ckpt"), (9, f"{VM_MOUNT_ROOT}data")])
 
     out = _refused(monkeypatch, ["resume", "10", "--remove-fs", "9", "--fs", "10", "--fs", "11"], paused)
 
@@ -387,13 +417,13 @@ def test_container_resume_with_fs_replaces_its_filesystem(monkeypatch):
 @pytest.mark.parametrize(
     "flags, message",
     [
-        (["--fs", "9:data"], "A container's filesystem is always at /home/jl_fs."),
-        (["--fs", "9:ubuntu"], "A container's filesystem is always at /home/jl_fs."),
+        (["--fs", "9:data"], f"A container's filesystem is always at {LEGACY_MOUNT_PATH}."),
+        (["--fs", "9:ubuntu"], f"A container's filesystem is always at {LEGACY_MOUNT_PATH}."),
         (["--fs", "8", "--fs", "9"], "A container takes one filesystem."),
         (["--no-fs"], "--remove-fs and --no-fs are only for VMs."),
         (["--remove-fs", "7"], "--remove-fs and --no-fs are only for VMs."),
     ],
-    ids=["folder", "reserved_folder", "second", "no_fs", "remove_fs"],
+    ids=["folder", "ubuntu_folder", "second", "no_fs", "remove_fs"],
 )
 def test_container_resume_refuses(monkeypatch, flags, message):
     out = _refused(monkeypatch, ["resume", "10", *flags], paused=CONTAINER_7)
@@ -411,22 +441,43 @@ def test_fs_refuses_a_malformed_value(monkeypatch, value):
 @pytest.mark.parametrize(
     "args, paused, line",
     [
-        (["create", "--vm", "--gpu", "L4", "--fs", "7", "--fs", "8:ckpt"], VM_7_8, "fs: 7 /home/jl_fs, 8 /home/ckpt"),
-        (["create", "--gpu", "L4", "--fs", "7"], VM_7_8, "fs: 7 /home/jl_fs"),
+        (
+            ["create", "--vm", "--gpu", "L4", "--fs", "7", "--fs", "8:ckpt"],
+            VM_7_8,
+            f"fs: 7 {VM_MOUNT_ROOT}fs_7, 8 {VM_MOUNT_ROOT}ckpt",
+        ),
+        (["create", "--gpu", "L4", "--fs", "7"], VM_7_8, f"fs: 7 {LEGACY_MOUNT_PATH}"),
         (
             ["resume", "10", "--fs", "9"],
             VM_7_8,
-            "fs: 7 /home/jl_fs (kept), 8 /home/ckpt (kept), 9 /home/jl_fs_9 (added)",
+            f"fs: 7 {LEGACY_MOUNT_PATH} (kept), 8 {VM_MOUNT_ROOT}ckpt (kept), 9 {VM_MOUNT_ROOT}fs_9 (added)",
+        ),
+        (
+            ["resume", "10", "--fs", "7:jl_fs"],
+            VM_7_8,
+            f"fs: 7 {LEGACY_MOUNT_PATH} → {VM_MOUNT_ROOT}jl_fs (moved), 8 {VM_MOUNT_ROOT}ckpt (kept)",
         ),
         (
             ["resume", "10", "--fs", "7:data", "--fs", "9", "--remove-fs", "8"],
             VM_7_8,
-            "fs: 7 /home/jl_fs → /home/data (moved), 9 /home/jl_fs (added), 8 /home/ckpt (removed)",
+            f"fs: 7 {LEGACY_MOUNT_PATH} → {VM_MOUNT_ROOT}data (moved), 9 {VM_MOUNT_ROOT}fs_9 (added), 8 {VM_MOUNT_ROOT}ckpt (removed)",
         ),
         (["resume", "10", "--no-fs"], _paused(), "fs: none"),
-        (["resume", "10", "--fs", "9"], CONTAINER_7, "fs: 9 /home/jl_fs (added), 7 /home/jl_fs (removed)"),
+        (
+            ["resume", "10", "--fs", "9"],
+            CONTAINER_7,
+            f"fs: 9 {LEGACY_MOUNT_PATH} (added), 7 {LEGACY_MOUNT_PATH} (removed)",
+        ),
     ],
-    ids=["vm_create", "container_create", "vm_add", "vm_move_add_remove", "vm_none", "container_replace"],
+    ids=[
+        "vm_create",
+        "container_create",
+        "vm_add",
+        "vm_move_legacy_to_jl_fs",
+        "vm_move_add_remove",
+        "vm_none",
+        "container_replace",
+    ],
 )
 def test_prompt_shows_the_resulting_filesystems(monkeypatch, args, paused, line):
     assert line in _prompt(monkeypatch, args, paused)
@@ -435,7 +486,10 @@ def test_prompt_shows_the_resulting_filesystems(monkeypatch, args, paused, line)
 def test_json_output_of_a_resumed_vm_lists_its_filesystems(monkeypatch):
     _, out = _jl(monkeypatch, ["resume", "10"])
 
-    assert json.loads(out)["filesystems"] == [{"fs_id": 7, "mount_dir": "jl_fs"}, {"fs_id": 8, "mount_dir": "ckpt"}]
+    assert json.loads(out)["filesystems"] == [
+        {"fs_id": 7, "mount_path": LEGACY_MOUNT_PATH},
+        {"fs_id": 8, "mount_path": f"{VM_MOUNT_ROOT}ckpt"},
+    ]
 
 
 @pytest.mark.parametrize(
@@ -444,7 +498,7 @@ def test_json_output_of_a_resumed_vm_lists_its_filesystems(monkeypatch):
     ids=["fs", "remove_fs", "no_fs", "fs_id"],
 )
 def test_cluster_node_resume_refuses_filesystem_flags(monkeypatch, flags):
-    paused = _paused(filesystems=[(7, "jl_fs")], cluster_id="cluster-aaaa1111")
+    paused = _paused(filesystems=[(7, LEGACY_MOUNT_PATH)], cluster_id="cluster-aaaa1111")
 
     out = _refused(monkeypatch, ["resume", "10", *flags], paused=paused)
 
@@ -452,7 +506,7 @@ def test_cluster_node_resume_refuses_filesystem_flags(monkeypatch, flags):
 
 
 def test_cluster_node_resume_without_filesystem_flags_succeeds(monkeypatch):
-    paused = _paused(filesystems=[(7, "jl_fs")], cluster_id="cluster-aaaa1111")
+    paused = _paused(filesystems=[(7, LEGACY_MOUNT_PATH)], cluster_id="cluster-aaaa1111")
 
     body, _ = _jl(monkeypatch, ["resume", "10"], paused=paused)
 
