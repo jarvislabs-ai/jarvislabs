@@ -56,17 +56,22 @@ class Filesystems:
             raise APIError(0, f"Failed to remove filesystem: {_backend_msg(resp)}")
         return True
 
-    def _fs_region(self, fs_id: int) -> str:
-        """Look up the region of a filesystem by ID."""
+    def get(self, fs_id: int) -> Filesystem:
+        """Fetch a single filesystem by ID."""
         for fs in self.list():
             if fs.fs_id == fs_id:
-                if not fs.region:
-                    raise ValidationError(
-                        f"Filesystem {fs_id} has no region set. "
-                        "It may have been created before region support. Please recreate it."
-                    )
-                return fs.region
+                return fs
         raise ValidationError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
+
+    def _fs_region(self, fs_id: int) -> str:
+        """Look up the region of a filesystem by ID."""
+        fs = self.get(fs_id)
+        if not fs.region:
+            raise ValidationError(
+                f"Filesystem {fs_id} has no region set. "
+                "It may have been created before region support. Please recreate it."
+            )
+        return fs.region
 
 
 def _validate_filesystem_name(fs_name: str) -> None:

@@ -90,7 +90,7 @@ def _resolve_security_group_region(
     return resolved
 
 
-def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | None = None) -> None:
+def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | None = None) -> str | None:
     resp = transport.request("GET", "filesystem/list")
     if not isinstance(resp, list):
         raise APIError(0, "Failed to fetch filesystems: unexpected response")
@@ -99,15 +99,14 @@ def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | No
         if not isinstance(item, dict):
             continue
         if int(item.get("fs_id", -1)) == fs_id:
-            if region and item.get("region"):
-                fs_region = item["region"]
-                if fs_region != region:
-                    raise ValidationError(
-                        f"Filesystem {fs_id} is in {region_code(fs_region)}, "
-                        f"but the instance is in {region_code(region)}. "
-                        f"Filesystems can only be attached to instances in the same region."
-                    )
-            return
+            fs_region = item.get("region")
+            if region and fs_region and fs_region != region:
+                raise ValidationError(
+                    f"Filesystem {fs_id} is in {region_code(fs_region)}, "
+                    f"but the instance is in {region_code(region)}. "
+                    f"Filesystems can only be attached to instances in the same region."
+                )
+            return fs_region or region
 
     raise ValidationError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
 
@@ -220,8 +219,6 @@ class Instances:
                 raise ValidationError("--http-ports is not supported with CPU VMs.")
             if script_id is not None or script_args:
                 raise ValidationError("Startup scripts are not supported with CPU VMs.")
-            if fs_id is not None:
-                raise ValidationError("--fs-id is not supported with CPU VMs.")
             if arguments:
                 raise ValidationError("--arguments is not supported with CPU VMs.")
             return self.create_cpu_vm(
@@ -230,6 +227,7 @@ class Instances:
                 storage=storage,
                 name=name,
                 region=region,
+                fs_id=fs_id,
                 is_spot=is_spot,
                 vpc_id=vpc_id,
                 security_group_ids=security_group_ids,
@@ -306,6 +304,7 @@ class Instances:
         storage: int,
         name: str,
         region: str | None,
+        fs_id: int | None = None,
         is_spot: bool = False,
         vpc_id: str | None = None,
         security_group_ids: list[str] | None = None,
@@ -328,6 +327,8 @@ class Instances:
             normalized_region = _resolve_vpc_region(self._t, vpc_id, normalized_region)
         if security_group_ids:
             normalized_region = _resolve_security_group_region(self._t, security_group_ids, normalized_region)
+        if fs_id is not None:
+            normalized_region = _ensure_filesystem_exists(self._t, fs_id, region=normalized_region)
         selected_vcpus, selected_ram, selected_region = choose_cpu_vm_plan(
             self._t,
             vcpus=vcpus,
@@ -347,6 +348,8 @@ class Instances:
             "duration": "hour",
             "disk_type": "ssd",
         }
+        if fs_id is not None:
+            payload["fs_id"] = fs_id
         if vpc_id is not None:
             payload["vpc_id"] = vpc_id
         if security_group_ids is not None:
@@ -433,8 +436,6 @@ class Instances:
                 raise ValidationError("--http-ports is not supported when resuming CPU VMs.")
             if script_id is not None or script_args is not None:
                 raise ValidationError("Startup scripts are not supported when resuming CPU VMs.")
-            if fs_id is not None:
-                raise ValidationError("--fs-id is not supported when resuming CPU VMs.")
             return self.resume_cpu_vm(
                 instance,
                 machine_id=machine_id,
@@ -442,6 +443,7 @@ class Instances:
                 name=name,
                 vcpus=vcpus,
                 ram=ram,
+                fs_id=fs_id,
                 is_spot=is_spot,
                 vpc_id=vpc_id,
             )
@@ -520,6 +522,7 @@ class Instances:
         name: str | None,
         vcpus: int | None,
         ram: int | None,
+        fs_id: int | None = None,
         is_spot: bool | None = None,
         vpc_id: str | None = None,
     ) -> Instance:
@@ -529,6 +532,9 @@ class Instances:
             raise ValidationError("CPU VM sizing requires both --vcpus and --ram.")
         if storage is not None and storage < DEFAULT_STORAGE_GB:
             raise ValidationError(f"CPU VMs require at least {DEFAULT_STORAGE_GB}GB storage.")
+        region = instance.region or DEFAULT_REGION
+        if fs_id is not None:
+            _ensure_filesystem_exists(self._t, fs_id, region=region)
         if vcpus is not None and ram is not None:
             choose_cpu_vm_plan(self._t, vcpus=vcpus, ram=ram, region=instance.region, is_spot=is_spot)
         elif is_spot and instance.cores and instance.ram:
@@ -551,10 +557,11 @@ class Instances:
         if vcpus is not None and ram is not None:
             payload["vcpus"] = vcpus
             payload["ram_gb"] = ram
+        if fs_id is not None:
+            payload["fs_id"] = fs_id
         if vpc_id is not None:
             payload["vpc_id"] = vpc_id
 
-        region = instance.region or DEFAULT_REGION
         resp = self._t.request(
             "POST",
             "templates/vm/cpu/resume",
