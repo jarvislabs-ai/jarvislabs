@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from jarvislabs.constants import INDIA_NOIDA_REGION
-from jarvislabs.exceptions import APIError, ValidationError
+from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
 from jarvislabs.models import Filesystem
 from jarvislabs.regions import normalize_region, region_base_url
 from jarvislabs.responses import _backend_msg, _declared_failure
@@ -56,17 +56,22 @@ class Filesystems:
             raise APIError(0, f"Failed to remove filesystem: {_backend_msg(resp)}")
         return True
 
-    def _fs_region(self, fs_id: int) -> str:
-        """Look up the region of a filesystem by ID."""
+    def get(self, fs_id: int) -> Filesystem:
+        """Fetch a single filesystem by ID."""
         for fs in self.list():
             if fs.fs_id == fs_id:
-                if not fs.region:
-                    raise ValidationError(
-                        f"Filesystem {fs_id} has no region set. "
-                        "It may have been created before region support. Please recreate it."
-                    )
-                return fs.region
-        raise ValidationError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
+                return fs
+        raise NotFoundError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
+
+    def _fs_region(self, fs_id: int) -> str:
+        """Look up the region of a filesystem by ID."""
+        fs = self.get(fs_id)
+        if not fs.region:
+            raise ValidationError(
+                f"Filesystem {fs_id} has no region set. "
+                "It may have been created before region support. Please recreate it."
+            )
+        return fs.region
 
 
 def _validate_filesystem_name(fs_name: str) -> None:

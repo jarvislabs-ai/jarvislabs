@@ -201,8 +201,6 @@ def instance_create(
             render.die("--http-ports is not supported with CPU VMs.")
         if script_id is not None or script_args:
             render.die("Startup scripts are not supported with CPU VMs.")
-        if fs_id is not None:
-            render.die("--fs-id is not supported with CPU VMs.")
 
     template = resolve_vm_template(vm, template, http_ports)
     if not cpu and gpu is None:
@@ -220,10 +218,13 @@ def instance_create(
             region = client.security_groups.get(security_groups[0]).region
     resolved_cpu_region: str | None = None
     if cpu:
-        # A VM and its VPC share a region, so the VPC decides before plan resolution.
+        # A VM, its VPC, and its filesystem share a region, so resolve before plan selection.
         if vpc_id and region is None:
             with render.spinner("Resolving VPC..."):
                 region = client.vpcs.get(vpc_id).region
+        if fs_id is not None and region is None:
+            with render.spinner("Resolving filesystem..."):
+                region = client.filesystems.get(fs_id).region
         with render.spinner("Resolving CPU VM plan..."):
             plan_kwargs = {"vcpus": vcpus, "ram": ram, "region": region}
             if spot:

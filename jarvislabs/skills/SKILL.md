@@ -56,7 +56,7 @@ If the choice changes what the user pays and they did not say what they want, as
 - **GPU VM** (`jl create --gpu <type> --vm`). A full virtual machine that you reach over SSH only. It keeps its persistent disks when you pause it. Local NVMe storage is wiped.
 - **CPU VM** (`jl create --vm --cpu`). For work that needs no GPU. If you leave out `--vcpus` and `--ram`, you get the smallest plan. If you set one of them, set both.
 
-Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers, and CPU VMs cannot attach filesystems. `--spot` works on GPU containers, GPU VMs, and CPU VMs (not InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
+Some options work only with some kinds. For example, `--template` and `--http-ports` work only on GPU containers, while `--vpc-id` and `--security-group` work only on VMs. `--fs-id` and `--spot` work on GPU containers, GPU VMs, and CPU VMs (`--spot` does not apply to InfiniBand clusters). The CLI rejects a wrong combination with a clear message.
 
 ### Before you create one
 

@@ -742,6 +742,23 @@ class TestFilesystems:
         assert items[0].fs_name == "data"
         assert items[0].storage == 100
 
+    def test_get_returns_matching_filesystem(self, mock_transport):
+        mock_transport.request.return_value = [
+            {"fs_id": 1, "fs_name": "data", "storage": 100, "region": "india-noida-01"},
+            {"fs_id": 2, "fs_name": "models", "storage": 200, "region": "india-chennai-01"},
+        ]
+
+        fs = _make_filesystems(mock_transport).get(2)
+
+        assert fs.fs_name == "models"
+        assert fs.region == "india-chennai-01"
+
+    def test_get_missing_filesystem_raises_not_found(self, mock_transport):
+        mock_transport.request.return_value = [{"fs_id": 1, "fs_name": "data", "storage": 100}]
+
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
+            _make_filesystems(mock_transport).get(999)
+
     def test_create_uses_expected_payload(self, mock_transport):
         mock_transport.request.return_value = {"fs_id": 15}
         fs_id = _make_filesystems(mock_transport).create("data", 120)
@@ -779,7 +796,7 @@ class TestFilesystems:
         mock_transport.request.return_value = [
             {"fs_id": 99, "fs_name": "other", "storage": 50, "region": "india-chennai-01"}
         ]
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(NotFoundError, match="not found"):
             _make_filesystems(mock_transport).remove(7)
 
     def test_create_validates_inputs(self, mock_transport):
@@ -954,6 +971,57 @@ class TestCreatePayload:
         assert payload["ram_gb"] == 16
         assert payload["hdd"] == 100
         assert payload["region"] == "india-noida-01"
+        assert "fs_id" not in payload
+
+    @patch("jarvislabs.instances._get_instance")
+    @patch("jarvislabs.instances._poll_until_running")
+    def test_cpu_vm_create_with_fs_id_infers_region_and_sends_fs_id(self, _poll, mock_get, mock_transport):
+        mock_transport.request.side_effect = [
+            [_DUMMY_KEY.model_dump()],
+            [{"fs_id": 7, "fs_name": "shared", "storage": 50, "region": CHENNAI_REGION}],
+            {
+                "server_meta": [],
+                "cpu_meta": {
+                    "combinations": [
+                        {
+                            "vcpus": 4,
+                            "ram_gb": 16,
+                            "price": 0.12,
+                            "available": True,
+                            "regions": {"india-noida-01": True, CHENNAI_REGION: True},
+                        }
+                    ]
+                },
+            },
+            {"machine_id": 1},
+        ]
+        mock_get.return_value = MagicMock(machine_id=1)
+
+        _make_instances(mock_transport).create(template="vm", cpu=True, storage=100, fs_id=7)
+
+        assert mock_transport.request.call_args.args == ("POST", "templates/vm/cpu/create")
+        assert mock_transport.request.call_args.kwargs["base_url"] == REGION_URLS[CHENNAI_REGION]
+        payload = mock_transport.request.call_args.kwargs["json"]
+        assert payload["region"] == CHENNAI_REGION
+        assert payload["fs_id"] == 7
+
+    def test_cpu_vm_create_with_mismatched_fs_region_raises(self, mock_transport):
+        mock_transport.request.side_effect = [
+            [_DUMMY_KEY.model_dump()],
+            [{"fs_id": 7, "fs_name": "shared", "storage": 50, "region": CHENNAI_REGION}],
+        ]
+
+        with pytest.raises(ValidationError, match="same region"):
+            _make_instances(mock_transport).create(template="vm", cpu=True, storage=100, region="IN2", fs_id=7)
+
+    def test_cpu_vm_create_with_missing_fs_id_raises(self, mock_transport):
+        mock_transport.request.side_effect = [
+            [_DUMMY_KEY.model_dump()],
+            [{"fs_id": 7, "fs_name": "shared", "storage": 50, "region": CHENNAI_REGION}],
+        ]
+
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
+            _make_instances(mock_transport).create(template="vm", cpu=True, storage=100, fs_id=999)
 
     def test_old_region_is_unknown(self, mock_transport):
         with pytest.raises(ValidationError, match="Unknown region"):
@@ -1080,7 +1148,7 @@ class TestCreatePayload:
     def test_invalid_fs_id_raises(self, _region, mock_transport):
         mock_transport.request.return_value = [{"fs_id": 7}]
 
-        with pytest.raises(ValidationError, match="Filesystem 999 not found"):
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
             _make_instances(mock_transport).create(gpu_type="RTX5000", fs_id=999)
 
         mock_transport.request.assert_called_once_with("GET", "filesystem/list")
@@ -1225,7 +1293,7 @@ class TestResumePayload:
         instances = self._setup_resume(mock_transport)
         mock_transport.request.side_effect = [[{"fs_id": 7}]]
 
-        with pytest.raises(ValidationError, match="Filesystem 999 not found"):
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
             instances.resume(10, fs_id=999)
 
         mock_transport.request.assert_called_once_with("GET", "filesystem/list")
@@ -1288,6 +1356,45 @@ class TestResumePayload:
         payload = mock_transport.request.call_args.kwargs["json"]
         assert payload["machine_id"] == 10
         assert payload["num_cpus"] == 1
+        assert "fs_id" not in payload
+
+    def test_cpu_vm_resume_with_fs_id_sends_fs_id(self, mock_transport):
+        existing = _mock_existing_instance()
+        existing.template = "vm"
+        existing.gpu_type = "CPU"
+        existing.region = "india-noida-01"
+        existing.storage_gb = 100
+        mock_transport.request.side_effect = [
+            [{"fs_id": 7, "fs_name": "shared", "storage": 50, "region": "india-noida-01"}],
+            [_DUMMY_KEY.model_dump()],
+            {"machine_id": 11},
+        ]
+
+        with (
+            patch("jarvislabs.instances._get_instance", side_effect=[existing, MagicMock(machine_id=11)]),
+            patch("jarvislabs.instances._poll_until_running"),
+        ):
+            _make_instances(mock_transport).resume(10, fs_id=7)
+
+        assert mock_transport.request.call_args.args == ("POST", "templates/vm/cpu/resume")
+        payload = mock_transport.request.call_args.kwargs["json"]
+        assert payload["fs_id"] == 7
+
+    def test_cpu_vm_resume_with_mismatched_fs_region_raises(self, mock_transport):
+        existing = _mock_existing_instance()
+        existing.template = "vm"
+        existing.gpu_type = "CPU"
+        existing.region = "india-noida-01"
+        existing.storage_gb = 100
+        mock_transport.request.return_value = [
+            {"fs_id": 7, "fs_name": "shared", "storage": 50, "region": CHENNAI_REGION}
+        ]
+
+        with (
+            patch("jarvislabs.instances._get_instance", return_value=existing),
+            pytest.raises(ValidationError, match="same region"),
+        ):
+            _make_instances(mock_transport).resume(10, fs_id=7)
 
 
 class TestLifecycleRouting:
