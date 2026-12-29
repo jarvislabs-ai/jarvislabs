@@ -18,6 +18,7 @@ from jarvislabs.constants import (
     RETRY_STATUS_CODES,
 )
 from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
+from jarvislabs.filesystems import Filesystems
 from jarvislabs.models import Instance, InstanceListResponse, StatusResponse
 from jarvislabs.regions import normalize_region, region_base_url, region_code
 from jarvislabs.responses import _backend_msg, _declared_failure, _normalize_success
@@ -90,25 +91,16 @@ def _resolve_security_group_region(
     return resolved
 
 
-def _ensure_filesystem_exists(transport: Transport, fs_id: int, region: str | None = None) -> str | None:
-    resp = transport.request("GET", "filesystem/list")
-    if not isinstance(resp, list):
-        raise APIError(0, "Failed to fetch filesystems: unexpected response")
-
-    for item in resp:
-        if not isinstance(item, dict):
-            continue
-        if int(item.get("fs_id", -1)) == fs_id:
-            fs_region = item.get("region")
-            if region and fs_region and fs_region != region:
-                raise ValidationError(
-                    f"Filesystem {fs_id} is in {region_code(fs_region)}, "
-                    f"but the instance is in {region_code(region)}. "
-                    f"Filesystems can only be attached to instances in the same region."
-                )
-            return fs_region or region
-
-    raise ValidationError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
+def _resolve_filesystem_region(transport: Transport, fs_id: int, region: str | None) -> str | None:
+    """Return the filesystem's region, validating any requested region against it."""
+    fs = Filesystems(transport).get(fs_id)
+    if region and fs.region and fs.region != region:
+        raise ValidationError(
+            f"Filesystem {fs_id} is in {region_code(fs.region)}, "
+            f"but the instance is in {region_code(region)}. "
+            "Filesystems can only be attached to instances in the same region."
+        )
+    return fs.region or region
 
 
 def is_cpu_vm(instance: Instance) -> bool:
@@ -258,7 +250,7 @@ class Instances:
         if template == "vm":
             self._require_ssh_key()
         if fs_id is not None:
-            _ensure_filesystem_exists(self._t, fs_id, region=region)
+            _resolve_filesystem_region(self._t, fs_id, region)
 
         payload: dict = {
             "gpu_type": gpu_type,
@@ -328,7 +320,7 @@ class Instances:
         if security_group_ids:
             normalized_region = _resolve_security_group_region(self._t, security_group_ids, normalized_region)
         if fs_id is not None:
-            normalized_region = _ensure_filesystem_exists(self._t, fs_id, region=normalized_region)
+            normalized_region = _resolve_filesystem_region(self._t, fs_id, normalized_region)
         selected_vcpus, selected_ram, selected_region = choose_cpu_vm_plan(
             self._t,
             vcpus=vcpus,
@@ -452,7 +444,7 @@ class Instances:
         if vcpus is not None or ram is not None:
             raise ValidationError("--vcpus and --ram are only supported for CPU VMs.")
         if fs_id is not None:
-            _ensure_filesystem_exists(self._t, fs_id, region=region)
+            _resolve_filesystem_region(self._t, fs_id, region)
 
         # Warn early if the requested GPU isn't available in this region
         if gpu_type and gpu_type != instance.gpu_type:
@@ -534,7 +526,7 @@ class Instances:
             raise ValidationError(f"CPU VMs require at least {DEFAULT_STORAGE_GB}GB storage.")
         region = instance.region or DEFAULT_REGION
         if fs_id is not None:
-            _ensure_filesystem_exists(self._t, fs_id, region=region)
+            _resolve_filesystem_region(self._t, fs_id, region)
         if vcpus is not None and ram is not None:
             choose_cpu_vm_plan(self._t, vcpus=vcpus, ram=ram, region=instance.region, is_spot=is_spot)
         elif is_spot and instance.cores and instance.ram:

@@ -742,6 +742,23 @@ class TestFilesystems:
         assert items[0].fs_name == "data"
         assert items[0].storage == 100
 
+    def test_get_returns_matching_filesystem(self, mock_transport):
+        mock_transport.request.return_value = [
+            {"fs_id": 1, "fs_name": "data", "storage": 100, "region": "india-noida-01"},
+            {"fs_id": 2, "fs_name": "models", "storage": 200, "region": "india-chennai-01"},
+        ]
+
+        fs = _make_filesystems(mock_transport).get(2)
+
+        assert fs.fs_name == "models"
+        assert fs.region == "india-chennai-01"
+
+    def test_get_missing_filesystem_raises_not_found(self, mock_transport):
+        mock_transport.request.return_value = [{"fs_id": 1, "fs_name": "data", "storage": 100}]
+
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
+            _make_filesystems(mock_transport).get(999)
+
     def test_create_uses_expected_payload(self, mock_transport):
         mock_transport.request.return_value = {"fs_id": 15}
         fs_id = _make_filesystems(mock_transport).create("data", 120)
@@ -779,7 +796,7 @@ class TestFilesystems:
         mock_transport.request.return_value = [
             {"fs_id": 99, "fs_name": "other", "storage": 50, "region": "india-chennai-01"}
         ]
-        with pytest.raises(ValidationError, match="not found"):
+        with pytest.raises(NotFoundError, match="not found"):
             _make_filesystems(mock_transport).remove(7)
 
     def test_create_validates_inputs(self, mock_transport):
@@ -1003,7 +1020,7 @@ class TestCreatePayload:
             [{"fs_id": 7, "fs_name": "shared", "storage": 50, "region": CHENNAI_REGION}],
         ]
 
-        with pytest.raises(ValidationError, match="Filesystem 999 not found"):
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
             _make_instances(mock_transport).create(template="vm", cpu=True, storage=100, fs_id=999)
 
     def test_old_region_is_unknown(self, mock_transport):
@@ -1131,7 +1148,7 @@ class TestCreatePayload:
     def test_invalid_fs_id_raises(self, _region, mock_transport):
         mock_transport.request.return_value = [{"fs_id": 7}]
 
-        with pytest.raises(ValidationError, match="Filesystem 999 not found"):
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
             _make_instances(mock_transport).create(gpu_type="RTX5000", fs_id=999)
 
         mock_transport.request.assert_called_once_with("GET", "filesystem/list")
@@ -1276,7 +1293,7 @@ class TestResumePayload:
         instances = self._setup_resume(mock_transport)
         mock_transport.request.side_effect = [[{"fs_id": 7}]]
 
-        with pytest.raises(ValidationError, match="Filesystem 999 not found"):
+        with pytest.raises(NotFoundError, match="Filesystem 999 not found"):
             instances.resume(10, fs_id=999)
 
         mock_transport.request.assert_called_once_with("GET", "filesystem/list")

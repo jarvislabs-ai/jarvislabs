@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from jarvislabs.constants import INDIA_NOIDA_REGION
-from jarvislabs.exceptions import APIError, ValidationError
+from jarvislabs.exceptions import APIError, NotFoundError, ValidationError
 from jarvislabs.models import Filesystem
 from jarvislabs.regions import normalize_region, region_base_url
 from jarvislabs.responses import _backend_msg, _declared_failure
@@ -61,7 +61,7 @@ class Filesystems:
         for fs in self.list():
             if fs.fs_id == fs_id:
                 return fs
-        raise ValidationError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
+        raise NotFoundError(f"Filesystem {fs_id} not found. Check the ID with: jl filesystem list")
 
     def _fs_region(self, fs_id: int) -> str:
         """Look up the region of a filesystem by ID."""
