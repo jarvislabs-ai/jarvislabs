@@ -150,8 +150,15 @@ class Instances:
     def get(self, machine_id: int) -> Instance:
         return _get_instance(self._t, machine_id)
 
-    def _require_ssh_key(self) -> None:
-        if not self._ssh_keys.list():
+    def _check_ssh_keys(self, ssh_key_ids: list[str] | None = None, *, vm: bool = True) -> None:
+        """Fail before the request: chosen keys must be on the account, and a VM needs one."""
+        if ssh_key_ids is None and not vm:
+            return
+        account_key_ids = {key.key_id for key in self._ssh_keys.list()}
+        unknown = [key_id for key_id in ssh_key_ids or [] if key_id not in account_key_ids]
+        if unknown:
+            raise NotFoundError(f"SSH key {', '.join(unknown)} not found. Check the ID with: jl ssh-key list")
+        if vm and not (account_key_ids if ssh_key_ids is None else ssh_key_ids):
             raise ValidationError(
                 "VM instances require at least one SSH key. Add one with: jl ssh-key add <pubkey-file> --name 'my-key'"
             )
@@ -194,6 +201,7 @@ class Instances:
         is_spot: bool = False,
         vpc_id: str | None = None,
         security_group_ids: list[str] | None = None,
+        ssh_key_ids: list[str] | None = None,
     ) -> Instance:
         """Create a GPU instance by default, or a CPU VM when cpu=True.
 
@@ -203,6 +211,10 @@ class Instances:
 
         ``security_group_ids`` is for VMs only. None joins the region's default
         group; an empty list joins none, which leaves the VM open to all traffic.
+
+        ``ssh_key_ids`` are the account SSH keys to install, fixed at creation.
+        None installs every key on the account; an empty list installs none
+        (containers only).
         """
         _validate_vpc_template(vpc_id, template)
         if security_group_ids is not None and template != "vm":
@@ -233,6 +245,7 @@ class Instances:
                 is_spot=is_spot,
                 vpc_id=vpc_id,
                 security_group_ids=security_group_ids,
+                ssh_key_ids=ssh_key_ids,
             )
 
         if not gpu_type:
@@ -257,8 +270,7 @@ class Instances:
                 is_spot=is_spot,
             )
 
-        if template == "vm":
-            self._require_ssh_key()
+        self._check_ssh_keys(ssh_key_ids, vm=template == "vm")
         if fs_id is not None:
             _ensure_filesystem_exists(self._t, fs_id, region=region)
 
@@ -281,6 +293,8 @@ class Instances:
             payload["vpc_id"] = vpc_id
         if security_group_ids is not None:
             payload["security_group_ids"] = security_group_ids
+        if ssh_key_ids is not None:
+            payload["ssh_key_ids"] = ssh_key_ids
 
         base_url = region_base_url(region)
         resp = self._t.request(
@@ -309,6 +323,7 @@ class Instances:
         is_spot: bool = False,
         vpc_id: str | None = None,
         security_group_ids: list[str] | None = None,
+        ssh_key_ids: list[str] | None = None,
     ) -> Instance:
         """Create a CPU VM through the dedicated backend endpoint.
 
@@ -321,7 +336,7 @@ class Instances:
             raise ValidationError(f"CPU VMs require at least {DEFAULT_STORAGE_GB}GB storage.")
         if name:
             _validate_instance_name(name)
-        self._require_ssh_key()
+        self._check_ssh_keys(ssh_key_ids)
 
         normalized_region = normalize_region(region)
         if vpc_id is not None:
@@ -351,6 +366,8 @@ class Instances:
             payload["vpc_id"] = vpc_id
         if security_group_ids is not None:
             payload["security_group_ids"] = security_group_ids
+        if ssh_key_ids is not None:
+            payload["ssh_key_ids"] = ssh_key_ids
 
         resp = self._t.request(
             "POST",
@@ -477,7 +494,7 @@ class Instances:
                 require_spot=True,
             )
         if is_vm:
-            self._require_ssh_key()
+            self._check_ssh_keys()
 
         payload: dict = {
             "machine_id": machine_id,
@@ -539,7 +556,7 @@ class Instances:
                 region=instance.region,
                 is_spot=True,
             )
-        self._require_ssh_key()
+        self._check_ssh_keys()
 
         payload: dict = {
             "machine_id": machine_id,

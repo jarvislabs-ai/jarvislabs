@@ -60,7 +60,7 @@ Some options work only with some kinds. For example, `--template` and `--http-po
 
 ### Before you create one
 
-**Add an SSH key first.** Run `jl ssh-key list`, and if it is empty, add one with `jl ssh-key add <public-key-file> --name <name>`. VMs cannot be created without a key. A container can be created without one, but then `jl ssh`, `jl exec`, `jl upload`, `jl download` and `jl run` do not work on it. The matching private key must be on the machine where you run `jl`, and it must work without a passphrase prompt. A key that you add later works on an existing instance only after you pause and resume it.
+**Add an SSH key first.** Run `jl ssh-key list`, and if it is empty, add one with `jl ssh-key add <public-key-file> --name <name>`. VMs cannot be created without a key. A container can be created without one, but then `jl ssh`, `jl exec`, `jl upload`, `jl download` and `jl run` do not work on it. The matching private key must be on the machine where you run `jl`, and it must work without a passphrase prompt. An instance's keys are fixed when it is created: by default every key on the account at that moment, or only the ones passed as `--ssh-key <key-id>` (repeatable) to `jl create` or `jl ib-cluster add-nodes`. `jl get <id>` shows them. A key that you add later does not reach an existing instance, even after pause and resume: append it to `~/.ssh/authorized_keys` inside the instance, or create a new instance.
 
 **Check availability and price.** `jl gpus` shows GPU types, prices and free GPUs for containers and VMs. `jl cpus` shows CPU VM plans. `jl resources` shows both. In `jl gpus --json`:
 

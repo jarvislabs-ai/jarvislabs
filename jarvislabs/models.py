@@ -61,6 +61,13 @@ class SSHKey(BaseModel):
     user_id: str | None = None
 
 
+class InstanceSSHKey(BaseModel):
+    """A key chosen for an instance. ``key_name`` is None once the key is deleted from the account."""
+
+    key_id: str
+    key_name: str | None = None
+
+
 # ── Scripts ──────────────────────────────────────────────────────────────────
 
 
@@ -380,6 +387,8 @@ class Instance(BaseModel):
     vpc_id: str | None = None
     http_ports: str | None = None
     region: OptionalRegionCode = None
+    # None for an instance created before keys were chosen per instance.
+    ssh_keys: list[InstanceSSHKey] | None = None
 
     @field_validator("ram", "storage_gb", "cores", mode="before")
     @classmethod

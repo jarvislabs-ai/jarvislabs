@@ -293,6 +293,7 @@ def test_cli_delete_warns_about_vms_and_can_be_declined(monkeypatch):
 
 OPEN = {"sg_id": "default", "name": "default", "region": CHENNAI_REGION, "rules": []}
 WEB = {"sg_id": "sg_2", "name": "web", "region": CHENNAI_REGION, "rules": [SSH, OUTBOUND]}
+ACCOUNT_KEYS = MagicMock(**{"list.return_value": [MagicMock(key_id="k1")]})
 EGRESS_ONLY = {"sg_id": "sg_3", "name": "egress-only", "region": CHENNAI_REGION, "rules": [OUTBOUND]}
 
 
@@ -417,7 +418,7 @@ def test_sdk_create_payload(mock_transport, monkeypatch, cpu, groups):
     monkeypatch.setattr(instances, "_poll_until_running", lambda *a, **k: None)
     monkeypatch.setattr(instances, "_get_instance", lambda *a, **k: None)
 
-    instances.Instances(mock_transport, MagicMock()).create(
+    instances.Instances(mock_transport, ACCOUNT_KEYS).create(
         cpu=cpu, gpu_type=None if cpu else "H200", template="vm", region="IN1", security_group_ids=groups
     )
 
@@ -441,7 +442,7 @@ def test_sdk_create_infers_region_from_security_group(mock_transport, monkeypatc
     monkeypatch.setattr(instances, "_poll_until_running", lambda *a, **k: None)
     monkeypatch.setattr(instances, "_get_instance", lambda *a, **k: None)
 
-    instances.Instances(mock_transport, MagicMock()).create(
+    instances.Instances(mock_transport, ACCOUNT_KEYS).create(
         cpu=cpu, gpu_type=None if cpu else "H200", template="vm", security_group_ids=["sg_2"]
     )
 
@@ -455,7 +456,7 @@ def test_sdk_create_rejects_mismatched_security_group_region(mock_transport):
     mock_transport.request.return_value = [WEB]
 
     with pytest.raises(ValidationError, match="same region"):
-        instances.Instances(mock_transport, MagicMock()).create(
+        instances.Instances(mock_transport, ACCOUNT_KEYS).create(
             gpu_type="H200", template="vm", region="IN2", security_group_ids=["sg_2"]
         )
 

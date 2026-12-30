@@ -236,6 +236,7 @@ def ib_cluster_add_nodes(
         typer.Option("--fs-id", help="Filesystem ID to mount at /home/jl_fs (defaults to the cluster's filesystem)."),
     ] = None,
     security_groups: cli_options.SecurityGroupsOption = None,
+    ssh_keys: cli_options.SSHKeysOption = None,
     detach: Annotated[
         bool, typer.Option("--detach", help="Return right after reserving nodes instead of waiting until Running.")
     ] = False,
@@ -279,6 +280,8 @@ def ib_cluster_add_nodes(
             details.append(f"fs_id={fs_id}")
         if security_groups:
             details.append(f"security_groups={','.join(security_groups)}")
+        if ssh_keys:
+            details.append(f"ssh_keys={','.join(ssh_keys)}")
         prompt = f"Add {count} {resolved_gpu} {noun} to IB cluster {cluster.name!r} ({', '.join(details)})?"
         if not render.confirm(prompt, skip=False):
             raise typer.Exit()
@@ -294,6 +297,7 @@ def ib_cluster_add_nodes(
             fs_id=fs_id,
             # An empty list would leave the nodes open to all traffic. None means the default group.
             security_group_ids=security_groups or None,
+            ssh_key_ids=ssh_keys or None,
         )
 
     launched_ids = [node.machine_id for node in result.nodes]

@@ -16,6 +16,14 @@ SecurityGroupsOption = Annotated[
         help="Security group ID for the VM, instead of the region's default group. Repeat for more than one.",
     ),
 ]
+SSHKeysOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--ssh-key",
+        help="SSH key ID to install, instead of every key on your account. Fixed at creation. "
+        "Repeat for more than one.",
+    ),
+]
 
 
 def apply_command_options(*, json_output: bool = False, yes: bool = False) -> None:

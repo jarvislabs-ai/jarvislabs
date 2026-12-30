@@ -235,12 +235,13 @@ class IBClusters:
         vpc_id: str | None = None,
         fs_id: int | None = None,
         security_group_ids: list[str] | None = None,
+        ssh_key_ids: list[str] | None = None,
     ) -> IBClusterAddNodesResult:
         """Reserve and start launching ``count`` whole-node VMs in the cluster.
 
         Placement is all-or-nothing, then nodes are built in parallel. Call
         ``wait_for_nodes`` to wait until every node reaches Running.
-        ``security_group_ids`` works as in ``Instances.create``.
+        ``security_group_ids`` and ``ssh_key_ids`` work as in ``Instances.create``.
         """
         validate_node_request(count, storage, name=name)
         cluster = self._find_cluster(cluster_id)
@@ -253,6 +254,7 @@ class IBClusters:
             vpc_id=vpc_id,
             fs_id=fs_id,
             security_group_ids=security_group_ids,
+            ssh_key_ids=ssh_key_ids,
         )
         resp = self._t.request(
             "POST",
@@ -433,6 +435,7 @@ def _build_node_payload(
     vpc_id: str | None = None,
     fs_id: int | None = None,
     security_group_ids: list[str] | None = None,
+    ssh_key_ids: list[str] | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "count": count,
@@ -445,6 +448,8 @@ def _build_node_payload(
         payload["vpc_id"] = vpc_id
     if security_group_ids is not None:
         payload["security_group_ids"] = security_group_ids
+    if ssh_key_ids is not None:
+        payload["ssh_key_ids"] = ssh_key_ids
     if fs_id is not None:
         payload["fs_id"] = fs_id
     return payload

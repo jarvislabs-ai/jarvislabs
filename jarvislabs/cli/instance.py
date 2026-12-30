@@ -178,6 +178,7 @@ def instance_create(
         typer.Option("--vpc-id", help="VPC to place the VM in. Defaults to the region's default VPC."),
     ] = None,
     security_groups: cli_options.SecurityGroupsOption = None,
+    ssh_keys: cli_options.SSHKeysOption = None,
     yes: cli_options.YesOption = False,
     json_output: cli_options.JsonOption = False,
 ) -> None:
@@ -258,6 +259,8 @@ def instance_create(
         details.append(f"vpc={vpc_id}")
     if security_groups:
         details.append(f"security_groups={','.join(security_groups)}")
+    if ssh_keys:
+        details.append(f"ssh_keys={','.join(ssh_keys)}")
     noun = "CPU VM" if cpu else ("VM" if template == "vm" else "instance")
     if spot and (template == "vm" or cpu):
         nvme_note = " (ephemeral local NVMe SSD is wiped on pause)" if not cpu else ""
@@ -287,6 +290,7 @@ def instance_create(
             vpc_id=vpc_id,
             # An empty list would leave the VM open to all traffic. None means the default group.
             security_group_ids=security_groups or None,
+            ssh_key_ids=ssh_keys or None,
         )
 
     _show_launch_result(inst, client, "Instance" if noun == "instance" else noun)
