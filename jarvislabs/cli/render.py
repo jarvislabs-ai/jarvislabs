@@ -255,6 +255,12 @@ def instance_detail(inst, currency: str = "USD") -> None:
     if inst.vpc_id:
         rows.append(("VPC", f"[cyan]{inst.vpc_id}[/cyan]"))
 
+    ssh_keys = getattr(inst, "ssh_keys", None)
+    if ssh_keys is not None:
+        # A key deleted from the account stays installed, so it is still listed.
+        labels = [escape(key.key_name) if key.key_name else "(deleted key)" for key in ssh_keys]
+        rows.append(("SSH Keys", ", ".join(labels) or "—"))
+
     # VMs are SSH-only, skip the always-empty HTTP Ports row for them
     if inst.template != "vm":
         rows.append(("HTTP Ports", inst.http_ports or "—"))

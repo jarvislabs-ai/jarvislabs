@@ -120,7 +120,6 @@ def test_sdk_resume_spot_vm_preserves_spot_and_rejects_conversion():
     transport = MagicMock()
     transport.request.side_effect = [
         _SERVER_META,
-        _SSH_KEYS,
         {"machine_id": 601},
     ]
     with (
@@ -346,7 +345,7 @@ def test_cpu_vm_resume_preserves_spot_by_default(direct):
         region=_SERVER_META["server_meta"][0]["region"],
     )
     transport = MagicMock()
-    transport.request.side_effect = [_SERVER_META, _SSH_KEYS, {"machine_id": 43}]
+    transport.request.side_effect = [_SERVER_META, {"machine_id": 43}]
     instances = _make_instances(transport)
     options = {"machine_id": 42, "storage": None, "name": None, "vcpus": None, "ram": None}
     with (

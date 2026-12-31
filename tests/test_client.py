@@ -1205,14 +1205,11 @@ class TestResumePayload:
         mock_get = patch("jarvislabs.instances._get_instance").start()
         patch("jarvislabs.instances._poll_until_running").start()
         mock_get.side_effect = [existing, MagicMock(machine_id=11)]
-        mock_transport.request.side_effect = [
-            [_DUMMY_KEY.model_dump()],
-            {"machine_id": 11},
-        ]
+        mock_transport.request.return_value = {"machine_id": 11}
 
         _make_instances(mock_transport).resume(10)
 
-        assert mock_transport.request.call_args_list[1].args == ("POST", "templates/vm/resume")
+        assert mock_transport.request.call_args.args == ("POST", "templates/vm/resume")
 
     def test_resume_non_paused_raises(self, mock_transport):
         mock_get = patch("jarvislabs.instances._get_instance").start()
@@ -1230,15 +1227,20 @@ class TestResumePayload:
 
         mock_transport.request.assert_called_once_with("GET", "filesystem/list")
 
-    def test_vm_resume_requires_ssh_key(self, mock_transport):
+    def test_vm_resume_does_not_ask_for_an_ssh_key(self, mock_transport):
+        """A VM's keys are fixed at creation, so a resume doesn't look at the account's keys."""
         existing = _mock_existing_instance()
         existing.template = "vm"
         existing.region = "india-noida-01"
         mock_get = patch("jarvislabs.instances._get_instance").start()
-        mock_get.return_value = existing
+        patch("jarvislabs.instances._poll_until_running").start()
+        mock_get.side_effect = [existing, MagicMock(machine_id=11)]
+        mock_transport.request.return_value = {"machine_id": 11}
 
-        with pytest.raises(ValidationError, match="SSH key"):
-            _make_instances(mock_transport).resume(10)
+        _make_instances(mock_transport).resume(10)
+
+        requests = [call.args for call in mock_transport.request.call_args_list]
+        assert requests == [("POST", "templates/vm/resume")]
 
     def test_vm_resume_a100_keeps_explicit_resize_storage(self, mock_transport):
         existing = _mock_existing_instance()
@@ -1249,10 +1251,7 @@ class TestResumePayload:
         mock_get = patch("jarvislabs.instances._get_instance").start()
         patch("jarvislabs.instances._poll_until_running").start()
         mock_get.side_effect = [existing, MagicMock(machine_id=11)]
-        mock_transport.request.side_effect = [
-            [_DUMMY_KEY.model_dump()],
-            {"machine_id": 11},
-        ]
+        mock_transport.request.return_value = {"machine_id": 11}
 
         instances = _make_instances(mock_transport)
         instances.resume(10, storage=60)
@@ -1273,10 +1272,7 @@ class TestResumePayload:
         existing.gpu_type = "CPU"
         existing.region = "india-noida-01"
         existing.storage_gb = 100
-        mock_transport.request.side_effect = [
-            [_DUMMY_KEY.model_dump()],
-            {"machine_id": 11},
-        ]
+        mock_transport.request.return_value = {"machine_id": 11}
 
         with (
             patch("jarvislabs.instances._get_instance", side_effect=[existing, MagicMock(machine_id=11)]),

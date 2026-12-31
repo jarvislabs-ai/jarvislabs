@@ -169,6 +169,7 @@ jl exec <id> -- nvidia-smi   # Run a command remotely
 jl upload <id> ./data        # Upload files
 jl download <id> /home/results.csv  # Download files
 jl ssh-key add ~/.ssh/id_ed25519.pub --name "my-key"
+jl create --gpu L4 --ssh-key <key-id>   # Install only this key (default: every key on your account); fixed at creation
 jl scripts add ./setup.sh --name "install-deps"
 jl filesystem create --name "datasets" --storage 200
 jl vpc create my-net --cidr 10.50.0.0/24 --region IN1
