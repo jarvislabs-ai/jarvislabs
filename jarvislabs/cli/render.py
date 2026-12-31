@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import codecs
+import dataclasses
 import json
+import os
+import re
 import sys
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, NoReturn
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 import questionary
+import questionary.prompts.common
 import typer
 from pydantic import BaseModel
 from rich import box
@@ -24,37 +32,124 @@ from rich.text import Text
 from rich.theme import Theme
 
 from jarvislabs.cli import options as cli_options, state
-from jarvislabs.constants import MODELS_DEFAULT_MAX_TOKENS, REGION_CODE_TO_REGION, REGION_DISPLAY_CODES
+from jarvislabs.constants import (
+    MODELS_DEFAULT_MAX_TOKENS,
+    REGION_CODE_TO_REGION,
+    REGION_DISPLAY_CODES,
+)
 from jarvislabs.instances import is_cpu_vm
 from jarvislabs.regions import region_code
 from jarvislabs.security_groups import ANYWHERE
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from jarvislabs.models import SubscriptionUsage
+
 TABLE_BOX = box.ROUNDED
 HEADER_STYLE = "bold"
 TITLE_STYLE = "bold"
-BORDER_STYLE = "dim"
+# Borders and rules are grey, not dim: Rich dims a panel title with its border style, which made
+# every cyan title faint. bright_black is quiet without touching the title.
+CHROME_STYLE = "bright_black"
 
+# Four hues, each with one job: green done or added, yellow needs attention or changes a setting of the
+# user's, red failed or removed, cyan (accent) where the user acts and every command to type.
 theme = Theme(
     {
-        "info": "dim",
+        "info": "default",
         "success": "green",
         "warning": "yellow",
         "error": "bold red",
         "title": "bold",
+        "accent": "cyan",
+        "hint": "default",
     }
 )
 
 console = Console(stderr=True, theme=theme)
 stdout_console = Console(theme=theme)
 
+UNICODE_MARKS: Mapping[str, str] = MappingProxyType(
+    {
+        "ok": "✓",
+        "bad": "✗",
+        "ticked": "●",
+        "unticked": "○",
+        "sep": " · ",
+        "bar_full": "█",
+    }
+)
+ASCII_MARKS: Mapping[str, str] = MappingProxyType(
+    {
+        "ok": "+",
+        "bad": "x",
+        "ticked": "[*]",
+        "unticked": "[ ]",
+        "sep": " | ",
+        "bar_full": "#",
+    }
+)
+# The theme's accent, bold, for the "?" that opens a prompt.
+ACCENT_BOLD = theme.styles["accent"] + Style(bold=True)
+USAGE_BAR_WIDTH = 32
+Change = Literal["add", "update", "change", "remove", "ok", "todo"]
+# The mark and style of each kind of row; "ok" (done) takes its mark from MARKS.
+_CHANGES: dict[str, tuple[str, str]] = {
+    "add": ("+", "green"),
+    "update": ("~", "yellow"),
+    "change": ("~", "yellow"),
+    "remove": ("-", "red"),
+    # Written, but the user still has a step to take: not the ✓ of a finished row.
+    "todo": ("!", "yellow"),
+}
+_LEGEND = {"add": "+ add", "update": "~ update", "change": "~ change what is already there", "remove": "- remove"}
+
+
+MARKS: Mapping[str, str] = UNICODE_MARKS
+
+
+def link(url: str, text: str | None = None) -> Text:
+    """Return a URL as a clickable, underlined accent link."""
+    return Text(text or url, style=theme.styles["accent"] + Style(underline=True, link=url))
+
+
+def choose_marks() -> Mapping[str, str]:
+    """Return UNICODE_MARKS or ASCII_MARKS based on console Unicode capability."""
+    legacy = sys.platform == "win32" and not (os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"))
+    encodings = [getattr(stream, "encoding", None) or "utf-8" for stream in (sys.stdout, sys.stderr)]
+    utf8 = all(codecs.lookup(encoding).name == "utf-8" for encoding in encodings)
+    return ASCII_MARKS if legacy or not utf8 else UNICODE_MARKS
+
+
+def _init_marks() -> None:
+    """Select active console marks and sync questionary checkbox indicators."""
+    global MARKS
+    MARKS = choose_marks()
+    # A check reads as "chosen"; the filled dot is reserved for availability tables.
+    questionary.prompts.common.INDICATOR_SELECTED = MARKS["ok"]
+    questionary.prompts.common.INDICATOR_UNSELECTED = MARKS["unticked"]
+
+
+_init_marks()
+
+
+def join_names(names: Sequence[str]) -> str:
+    """Join display names with commas and 'and' (no Oxford comma)."""
+    if len(names) <= 1:
+        return names[0] if names else ""
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
 
 # ── JSON output ──────────────────────────────────────────────────────────────
 
 
 def jsonable(data: Any) -> Any:
-    """Convert Pydantic models inside lists or dicts before JSON printing."""
+    """Convert Pydantic models and dataclasses inside containers for JSON output."""
     if isinstance(data, BaseModel):
         return data.model_dump()
+    if dataclasses.is_dataclass(data) and not isinstance(data, type):
+        return dataclasses.asdict(data)
     if isinstance(data, list):
         return [jsonable(item) for item in data]
     if isinstance(data, dict):
@@ -71,32 +166,117 @@ def print_json(data: list[BaseModel] | BaseModel | dict) -> None:
 
 
 def account_status(info, bal, metrics, sym: str) -> None:
+    """Print the Account panel with name, ID, balance, grants, and instance counts."""
     from rich.panel import Panel
     from rich.text import Text
 
     content = Text()
     content.append(f"{info.name}", style="bold")
-    content.append(f"  {info.user_id}\n", style="cyan")
+    content.append(f"  {info.user_id}\n", style="dim")
     content.append("\n")
     content.append("Balance  ", style="dim")
-    content.append(f"{sym}{bal.balance:.2f}", style="bold green")
+    # Values are content, in bold; colour only where the state needs attention (an empty wallet,
+    # paused machines still billing storage). Green is for done marks, yellow for warnings.
+    content.append(f"{sym}{bal.balance:.2f}", "bold yellow" if bal.balance <= 0 else "bold")
     content.append("    Grants  ", style="dim")
-    content.append(f"{sym}{bal.grants:.2f}", style="bold yellow")
+    content.append(f"{sym}{bal.grants:.2f}", "bold")
     content.append("\n")
     content.append("Running  ", style="dim")
-    content.append(f"{metrics.running_instances}", style="bold green")
+    content.append(f"{metrics.running_instances}", "bold")
     content.append("         Paused  ", style="dim")
-    content.append(f"{metrics.paused_instances}", style="bold yellow")
+    content.append(f"{metrics.paused_instances}", "bold yellow" if metrics.paused_instances else "bold")
 
     panel = Panel(
         content,
-        title="[bold cyan]⚡ Account[/bold cyan]",
-        border_style="cyan",
+        title="[bold cyan]Account[/bold cyan]",
+        border_style=CHROME_STYLE,
         box=box.ROUNDED,
         padding=(1, 2),
         expand=False,
     )
     stdout_console.print(panel)
+
+
+def usage_bar(percent: float) -> Text:
+    """Return a 32-character usage bar, yellow from 80% and red from 100%."""
+    filled = max(0, min(USAGE_BAR_WIDTH, round(percent / 100 * USAGE_BAR_WIDTH)))
+    style = "error" if percent >= 100 else "warning" if percent >= 80 else "default"
+    bar = Text(MARKS["bar_full"] * filled, style)
+    bar.append(" " * (USAGE_BAR_WIDTH - filled))
+    return bar
+
+
+def subscription_usage(usage: SubscriptionUsage) -> None:
+    """Print the Usage panel with plan, renewal, usage windows, slots, and use-balance."""
+    period = usage.period
+    if usage.renewal_pending:
+        renewal = "renewal payment pending"
+    else:
+        renewal = f"{'ends' if period.cancel_at_period_end else 'renews'} {_utc(period.renews_at)}"
+    windows = usage.windows
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="dim")
+    table.add_column()
+    table.add_row("Plan", f"[bold]{escape(usage.plan.name)}[/bold], {renewal}")
+    for label, window in (("5-hour", windows.five_hour), ("Weekly", windows.weekly), ("Monthly", windows.monthly)):
+        table.add_row(label, Text.assemble(usage_bar(window.percent_used), f"  {window.percent_used:5.1f}% used"))
+        if window.resets_at:
+            table.add_row("", Text(f"resets {_utc(window.resets_at)}", "dim"))
+    table.add_row("Running now", f"{usage.slots.in_use} of {usage.slots.limit} requests")
+    table.add_row("Use balance", "on" if usage.use_balance else "off")
+    stdout_console.print(
+        Panel(table, title="[bold cyan]Usage[/bold cyan]", border_style=CHROME_STYLE, padding=(1, 2), expand=False)
+    )
+
+
+@dataclass(frozen=True)
+class ToolStatus:
+    """Connection and install status of one coding tool for `jl status`."""
+
+    id: str
+    name: str
+    installed: bool
+    connected: bool
+    printed: bool
+    default_model: str | None
+
+
+def tool_status(rows: Sequence[ToolStatus]) -> None:
+    """Print the Coding tools panel ordered connected, printed, installed, then others."""
+    table = Table.grid(padding=(0, 2))
+    # One row per tool, never wrapped: a broken "config printed" reads as two states.
+    table.add_column(no_wrap=True)
+    table.add_column(no_wrap=True)
+    table.add_column(no_wrap=True)
+    for row in sorted(rows, key=lambda r: (not r.connected, not r.printed, not r.installed)):
+        if row.connected and not row.installed:
+            # Uninstalled since it was connected: its config is left, so say how to clean it up.
+            table.add_row(
+                Text.assemble(("! ", "warning"), (row.name, "bold")),
+                Text("not installed", "warning"),
+                Text(f"jl disconnect {row.id}", "accent"),
+            )
+        elif row.connected:
+            default = Text.assemble(("default ", "dim"), row.default_model) if row.default_model else ""
+            table.add_row(Text.assemble((MARKS["ok"] + " ", "success"), (row.name, "bold")), "connected", default)
+        elif row.printed:
+            table.add_row(Text("  " + row.name), "config printed", "")
+        elif row.installed:
+            table.add_row(Text("  " + row.name), "installed", Text(f"jl connect {row.id}", "accent"))
+        else:
+            table.add_row(
+                Text("  " + row.name, "dim"), Text("not installed", "dim"), Text(f"jl connect {row.id}", "accent")
+            )
+    stdout_console.print(
+        Panel(
+            table, title="[bold cyan]Coding tools[/bold cyan]", border_style=CHROME_STYLE, padding=(1, 2), expand=False
+        )
+    )
+
+
+def _utc(moment: datetime) -> str:
+    """Format a timezone-aware datetime as 'YYYY-MM-DD HH:MM UTC'."""
+    return f"{moment.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"
 
 
 # ── Tables ───────────────────────────────────────────────────────────────────
@@ -109,7 +289,7 @@ def _table(title: str | None = None, **kwargs) -> Table:
         box=TABLE_BOX,
         title_style=TITLE_STYLE,
         header_style=HEADER_STYLE,
-        border_style=BORDER_STYLE,
+        border_style=CHROME_STYLE,
         **kwargs,
     )
 
@@ -119,7 +299,7 @@ def _print_detail_table(rows: list[tuple[str, str]], *, spaced: bool = False) ->
 
     ``spaced`` adds a blank line after each row, for views with multi-line values.
     """
-    table = Table(show_header=False, box=None, padding=(0, 2, int(spaced), 2), border_style=BORDER_STYLE)
+    table = Table(show_header=False, box=None, padding=(0, 2, int(spaced), 2), border_style=CHROME_STYLE)
     table.add_column("Field", style="dim")
     # Avoid cutting off long values like notebook URLs with auth tokens.
     table.add_column("Value", overflow="fold")
@@ -897,6 +1077,13 @@ def _prices(pricing) -> dict[str, str]:
 
 
 def models_table(models: list) -> None:
+    """Print a table of models with context length and prices per million tokens.
+
+    Ends with a "Next:" line pointing to `jl models get`.
+
+    Args:
+        models: The models to list.
+    """
     table = _table("Models · price per 1M tokens", show_lines=True)
     # Name above the ID in one column: a separate Name column gets squeezed out on narrow terminals.
     table.add_column("Model · ID", no_wrap=True)
@@ -909,7 +1096,7 @@ def models_table(models: list) -> None:
             *_prices(model.pricing).values(),
         )
     stdout_console.print(table)
-    info("Tip: run 'jl models get <ID>' for details and ready-to-use code")
+    next_step("for details and ready-to-use code", ["jl models get <ID>"])
 
 
 def select_model(models: list):
@@ -979,7 +1166,7 @@ def model_snippets(model_id: str, base_url: str) -> None:
     python = _openai_snippet(base_url, model_id, MODELS_DEFAULT_MAX_TOKENS)
     for title, code, lexer in (("curl", curl, "bash"), ("Python", python, "python")):
         stdout_console.print()
-        stdout_console.print(Rule(f"[bold]{title}[/bold]", align="left", style="dim"))
+        stdout_console.print(Rule(Text(title, "bold"), style=CHROME_STYLE, align="left"))
         stdout_console.print()
         stdout_console.print(Syntax(code, lexer, theme="ansi_dark", background_color="default", word_wrap=True))
     stdout_console.print()
@@ -1225,50 +1412,207 @@ def jsonable_cpu_meta(cpu_meta: dict) -> dict:
 # ── Messages ─────────────────────────────────────────────────────────────────
 
 
-def success(msg: str) -> None:
+def success(msg: str | Text, hint: str | None = None) -> None:
+    """Print a success line and optional hint to stderr (suppressed in --json mode)."""
+    _status(MARKS["ok"], "success", msg, hint)
+
+
+def error(msg: str | Text, hint: str | None = None) -> None:
+    """Print an error line and optional hint to stderr (suppressed in --json mode)."""
+    _status(MARKS["bad"], "error", msg, hint)
+
+
+def info(msg: str | Text) -> None:
+    """Print an info line to stderr (suppressed in --json mode)."""
     if state.json_output:
         return
-    console.print(f"[green]✓[/green] {escape(msg)}", highlight=False)
+    console.print(msg if isinstance(msg, Text) else Text(msg, style="info"), highlight=False)
 
 
-def error(msg: str) -> None:
+def warning(msg: str | Text, hint: str | Text | None = None) -> None:
+    """Print a warning line and optional hint to stderr (suppressed in --json mode)."""
+    _status("!", "warning", msg, hint)
+
+
+def hint_line(msg: str) -> None:
+    """Print an indented hint with highlighted commands (suppressed in --json)."""
     if state.json_output:
         return
-    console.print(f"[red]✗[/red] {escape(msg)}", style="red", highlight=False)
+    print_wrapped(Text("  "), _hint(msg), console)
 
 
-def info(msg: str) -> None:
+def rule(title: str = "") -> None:
+    """Print a blank line and grey divider rule with an optional bold title."""
     if state.json_output:
         return
-    console.print(f"[dim]{escape(msg)}[/dim]", highlight=False)
+    console.print()
+    console.print(Rule(Text(title, "bold") if title else "", style=CHROME_STYLE, align="left"))
 
 
-def warning(msg: str) -> None:
+def heading(title: str, note: str = "") -> None:
+    """Print a blank line and bold phase heading with optional hanging note."""
     if state.json_output:
         return
-    console.print(f"[yellow]![/yellow] {escape(msg)}", highlight=False)
+    console.print()
+    _headline(title, note, console)
+
+
+def _headline(title: str, note: str, out: Console) -> None:
+    """Print a bold title with an optional hanging note."""
+    if note:
+        print_wrapped(Text.assemble((title, "bold"), "  "), Text(note, "hint"), out)
+    else:
+        out.print(Text(title, "bold"))
+
+
+def next_step(text: str, commands: Sequence[str]) -> None:
+    """Print the closing 'Next:' block with accent commands and dim description."""
+    if state.json_output:
+        return
+    # "or", not the separator: "opencode · cline -i" read as one command to type.
+    joined = Text()
+    for i, command in enumerate(commands):
+        if i:
+            joined.append("  or  ", "dim")
+        joined.append(command, ACCENT_BOLD)
+    console.print()
+    print_wrapped(Text("Next: ", "bold"), joined, console)
+    print_wrapped(Text("      "), Text(text.rstrip(":"), "dim"), console)
+
+
+def short_path(path: Path) -> str:
+    """Format path with the home directory abbreviated as '~' and POSIX slashes."""
+    try:
+        return "~/" + path.relative_to(Path.home()).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def paths_label(paths: Sequence[Path]) -> str:
+    """Format paths as a comma-separated label, abbreviating repeated parent folders."""
+    parts = [
+        path.name if i and path.parent == paths[i - 1].parent else short_path(path) for i, path in enumerate(paths)
+    ]
+    return ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class ChangeRow:
+    """One tool's row in a change preview or result list."""
+
+    change: Change
+    name: str
+    detail: str = ""
+    warning: str = ""
+    note: str = ""
+
+
+def change_rows(rows: Sequence[ChangeRow], title: str = "", note: str = "") -> None:
+    """Print aligned change rows to stdout with an optional heading and legend."""
+    if title:
+        _headline(title, note, stdout_console)
+        kinds = {row.change for row in rows}
+        stdout_console.print(Text("  ".join(text for c, text in _LEGEND.items() if c in kinds), "dim"))
+        stdout_console.print()
+    width = max(len(row.name) for row in rows)
+    for row in rows:
+        change_row(row, width, stdout_console)
+
+
+def change_row(row: ChangeRow, width: int, out: Console) -> None:
+    """Print one aligned change row with optional indented warning and note lines."""
+    mark, style = (MARKS["ok"], "green") if row.change == "ok" else _CHANGES[row.change]
+    prefix = Text.assemble((mark, style), " ", (row.name.ljust(width), "bold"), "  ")
+    print_wrapped(prefix, Text(row.detail, "" if row.change in ("ok", "todo") else "hint"), out)
+    indent = Text(" " * prefix.cell_len)
+    for line, line_style in ((row.warning, "warning"), (row.note, "hint")):
+        if line:
+            print_wrapped(indent, _linked(Text(line, line_style)), out)
+
+
+def _status(mark: str, style: str, msg: str | Text, hint: str | Text | None) -> None:
+    """Print a status mark, message, and optional indented hint to stderr."""
+    if state.json_output:
+        return
+    # Success is frequent and can be long: green belongs on the mark, not the paragraph. Warnings and
+    # errors are rare and short, so they tint their message; that is where attention should go.
+    body_style = "bold" if style == "success" else style
+    print_wrapped(Text(mark + " ", style), msg if isinstance(msg, Text) else Text(msg, body_style), console)
+    if hint:
+        if isinstance(hint, Text):
+            print_wrapped(Text("  "), hint, console)
+            return
+        # Each line on its own, so a numbered step that wraps hangs under its text, not its number.
+        for line in hint.split("\n"):
+            number = re.match(r"\s*\d+\. ", line)
+            prefix = "  " + (number.group(0) if number else "")
+            print_wrapped(Text(prefix), _hint(line[len(prefix) - 2 :]), console)
+
+
+def _hint(text: str | Text) -> Text:
+    """Style backticked commands in accent and URLs as clickable links."""
+    if isinstance(text, Text):
+        return text
+    hint = Text(style="hint")
+    for i, part in enumerate(text.split("`")):
+        hint.append(part, "accent" if i % 2 else None)
+    return _linked(hint)
+
+
+def _linked(text: Text) -> Text:
+    """Stylize URLs in text in place as clickable underlined accent links."""
+    for match in re.finditer(r"https?://\S+", text.plain):
+        url = match.group(0).rstrip(".,;:!?)")
+        if url:
+            text.stylize(
+                theme.styles["accent"] + Style(underline=True, link=url),
+                match.start(),
+                match.start() + len(url),
+            )
+    return text
+
+
+def print_wrapped(prefix: Text, body: Text, out: Console | None = None) -> None:
+    """Print prefix followed by body, wrapping continuation lines under body's column."""
+    target = out or console
+    indent = prefix.cell_len
+    for i, line in enumerate(body.wrap(target, max(target.width - indent, 20))):
+        text = Text.assemble(prefix if i == 0 else " " * indent, line)
+        text.rstrip()
+        target.print(text, soft_wrap=True)
 
 
 # ── Confirmation ─────────────────────────────────────────────────────────────
 
 
-def confirm(msg: str, *, skip: bool = False) -> bool:
-    """Ask for confirmation. Returns True if confirmed or skip=True (--yes flag).
+def confirm(msg: str, *, skip: bool = False, default: bool = False, optional: bool = False) -> bool:
+    """Prompt for yes/no confirmation on the terminal.
 
-    In --json mode confirmation cannot be prompted, so a missing --yes is a
-    hard error — never a silent decline a script would read as success.
+    Returns True immediately when ``skip`` is True. Fails in ``--json`` mode or on EOF
+    unless ``optional`` is True (in which case ``default`` is returned).
+
+    Raises:
+        typer.Exit: With code 130 on Ctrl-C.
+        SystemExit: No interactive input available and ``--yes`` was not passed.
     """
     if skip:
         return True
     if state.json_output:
         die("--json requires --yes")
     try:
+        choices = "Y/n" if default else "y/N"
         # A Text prompt skips Rich's auto-highlighting, which would color the numbers in msg.
-        response = console.input(Text.from_markup(f"[yellow]?[/yellow] {escape(msg)} [dim]\\[y/N][/dim] "))
-        return response.strip().lower() in ("y", "yes")
-    except (KeyboardInterrupt, EOFError):
+        response = console.input(Text.assemble(("? ", ACCENT_BOLD), (msg, "bold"), (f" ({choices}) ", "dim")))
+        answer = response.strip().lower()
+        return answer in ("y", "yes") if answer else default
+    except KeyboardInterrupt:
         console.print()
-        return False
+        raise typer.Exit(130) from None
+    except EOFError:
+        console.print()
+        if optional:
+            return default
+        die(f'"{msg}" needs an answer: run this in a terminal, or pass --yes.')
 
 
 # ── Spinner ──────────────────────────────────────────────────────────────────
@@ -1326,10 +1670,10 @@ def _status_style(status: str) -> str:
     }.get(status, "white")
 
 
-def die(msg: str, code: int = 1) -> NoReturn:
-    """Print error and exit. Emits JSON to stdout when --json is active."""
+def die(msg: str | Text, code: int = 1) -> NoReturn:
+    """Print an error (or JSON error object in --json mode) and exit."""
     if state.json_output:
-        print_json({"error": msg})
+        print_json({"error": msg.plain if isinstance(msg, Text) else msg})
     else:
         error(msg)
     sys.exit(code)
@@ -1418,7 +1762,7 @@ def managed_settings_help() -> None:
     grid.add_column()
     for name, meaning in MANAGED_SETTINGS_HELP:
         grid.add_row(name, meaning)
-    console.print(Panel(grid, title="What these settings mean", title_align="left", border_style=BORDER_STYLE))
+    console.print(Panel(grid, title="What these settings mean", title_align="left", border_style=CHROME_STYLE))
 
 
 def _model_label(dep) -> str:
@@ -1437,10 +1781,17 @@ def warn_region_errors(region_errors: list) -> None:
 
 # ── Interactive prompts ──────────────────────────────────────────────────────
 
+# The basic ANSI colours, so the terminal's theme sets the shade: cyan where the user acts, grey for help.
 PROMPT_STYLE = questionary.Style(
     [
-        ("pointer", "fg:#73daca bold"),
-        ("highlighted", "fg:#73daca bold"),  # the row under the cursor
+        ("qmark", "fg:ansicyan bold"),
+        ("question", "bold"),
+        ("pointer", "fg:ansicyan bold"),
+        ("highlighted", "bold"),  # the row under the cursor
+        ("selected", "noreverse fg:ansicyan"),  # the check and its row
+        ("answer", "fg:ansicyan bold"),
+        ("instruction", "fg:ansibrightblack"),
+        ("disabled", "fg:ansibrightblack"),
         ("separator", "fg:ansibrightblack bold"),
     ]
 )
@@ -1450,10 +1801,18 @@ def can_prompt() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def select_row(message: str, headings: tuple[str, ...], rows: list, values: list) -> Any:
-    """Arrow-key picker shown as an aligned table; returns the chosen row's value. Ctrl+C exits.
+def answer(question: questionary.Question) -> Any:
+    """Ask a questionary prompt and return its answer, exiting 130 on Ctrl-C."""
+    result = question.ask()
+    if result is None:
+        raise typer.Exit(130)
+    return result
 
-    Rows are plain text: questionary highlights the row under the cursor only for plain-text titles.
+
+def select_row(message: str, headings: tuple[str, ...], rows: list, values: list) -> Any:
+    """Prompt to select one row of an aligned table and return its mapped value.
+
+    Dies when ``rows`` is empty. Exits 130 on Ctrl-C.
     """
     if not rows:
         die("There is nothing to choose from.")
@@ -1467,13 +1826,16 @@ def select_row(message: str, headings: tuple[str, ...], rows: list, values: list
         questionary.Choice(title="".join(pad(row)), value=value) for row, value in zip(rows, values, strict=True)
     ]
     question = questionary.select(message, choices=choices, style=PROMPT_STYLE)
-    question.application.erase_when_done = True  # replaced below by the chosen row, one field per line
-    choice = question.ask()
-    if choice is None:
-        raise typer.Exit()
+    question.application.erase_when_done = True  # replaced below by the chosen row
+    choice = answer(question)
+    row = rows[values.index(choice)]
+    if not any(row[1:]):
+        # A row that names a choice, not a record, such as a way out.
+        console.print(f"[bold]?[/bold] {escape(message)} {escape(row[0])}", highlight=False)
+        return choice
     label_width = max(len(heading) for heading in headings)
     console.print(f"[bold]?[/bold] {message}")
-    for heading, cell in zip(headings, rows[values.index(choice)], strict=True):
+    for heading, cell in zip(headings, row, strict=True):
         console.print(f"  [dim]{heading:<{label_width}}[/dim]   {escape(cell)}", highlight=False)
     return choice
 
