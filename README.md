@@ -1,7 +1,7 @@
 # jarvislabs
 
 [![Python](https://img.shields.io/pypi/pyversions/jarvislabs)](https://pypi.org/project/jarvislabs/)
-[![License](https://img.shields.io/pypi/l/jarvislabs)](https://github.com/jarvislabsai/jarvislabs/blob/main/LICENSE)
+[![License](https://img.shields.io/pypi/l/jarvislabs)](https://github.com/jarvislabs-ai/jarvislabs/blob/main/LICENSE)
 
 CLI and Python SDK for GPU instances, serverless deployments and pay-per-token models on [JarvisLabs.ai](https://jarvislabs.ai).
 
@@ -11,11 +11,25 @@ See the docs on [Jarvislabs Docs](https://docs.jarvislabs.ai/cli/)
 
 ### As a CLI tool (recommended)
 
+Install `jl`, sign in, and connect your coding tools in one step:
+
+```bash
+# macOS / Linux
+curl -fsSL https://jarvislabs.ai/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://jarvislabs.ai/install.ps1 | iex
+```
+
+Or install with `uv`:
+
 ```bash
 uv tool install jarvislabs
 ```
 
-To update the CLI and the agent skills that `jl setup` installed:
+To update the CLI, agent skills, and connected coding tools' model lists:
 
 ```bash
 jl update
@@ -158,10 +172,40 @@ jl models chat <model_id> "What is in this picture?" --image photo.jpg
 
 From your own code, use any OpenAI client with base URL `https://models.jarvislabs.net/v1` and your JarvisLabs API key.
 
+### Coding Tools & Plan Usage
+
+Connect your coding tools (OpenCode, Kilo, pi, Kimi Code, Cline, Qwen Code, Copilot CLI, Junie CLI, Goose, Aider, Crush, Zed, VS Code Copilot) to Jarvislabs models with a dedicated per-machine key, and track your subscription usage from the terminal.
+
+```bash
+# Pick installed coding tools to connect
+jl connect
+
+# See every tool ID and whether jl connects it
+jl connect --list
+
+# Connect a specific tool, optionally with a default model or dry-run preview
+jl connect opencode --model glm-5.4
+jl connect opencode --dry-run
+
+# Print a config snippet to paste by hand, or rotate this machine's key
+jl connect --print zed
+jl connect --rotate-key
+
+# Remove jl's entries from a tool (revokes this machine's key when the last tool disconnects)
+jl disconnect opencode
+
+# Check subscription plan limits and usage windows
+jl usage
+jl usage use-balance on    # Pay from wallet once plan limits are reached (or off)
+jl usage manage            # Open the billing portal
+jl subscribe               # Open the coding plan subscription page
+```
+
 ### More Commands
 
 ```bash
-jl status                   # Account info and balance
+jl status                   # Account info, balance, and connected tools
+jl logout                   # Log out and disconnect tools (add --keep-tools to leave them connected)
 jl cpus                     # CPU VM availability and pricing
 jl templates                # Available framework templates
 jl list            # List all instances

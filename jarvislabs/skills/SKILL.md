@@ -1,6 +1,6 @@
 ---
 name: jarvislabs
-description: How to use the jl CLI on JarvisLabs.ai. Covers GPU instances and training runs, pay-per-token models (Token Factory), and serverless model deployments, including managed models. Read it before you run jl commands for a user.
+description: How to use the jl CLI on Jarvislabs.ai. Covers GPU instances and training runs, pay-per-token models (Token Factory), coding tool setup and plan usage (`jl connect`, `jl usage`), and serverless model deployments, including managed models. Read it before you run jl commands for a user.
 ---
 
 # JarvisLabs CLI (`jl`)
@@ -239,6 +239,37 @@ Two things to know:
 - **Thinking settings go in `chat_template_kwargs`.** In the OpenAI Python SDK, send them through `extra_body`. The key names differ per model, and `jl models get <model_id> --json` shows them under `thinking.template_parameters`. The thinking text comes back in `reasoning_content`.
 
 You pay per token, at the prices in `jl models list`. Thinking tokens count as output tokens.
+
+## Coding plan and coding tools (`jl connect`, `jl usage`)
+
+`jl connect` writes the Jarvislabs Models API provider, a dedicated per-machine API key, and the model catalog into supported coding tools (such as OpenCode, Kilo, pi, Kimi Code, Cline, Qwen Code, Copilot CLI, Junie CLI, Goose, Aider, Crush, Zed, and VS Code Copilot). It never installs or launches tools.
+
+```bash
+jl connect --list                          # All tool IDs and support status
+jl connect opencode --yes                  # Connect a tool without prompts
+jl connect opencode --model <id> --yes     # Set a specific default model
+jl connect opencode --dry-run              # Preview config changes without writing files or creating a key
+jl connect --print zed                     # Print a paste-ready config snippet
+jl connect --rotate-key --yes              # Revoke this machine's key and write a fresh one
+jl disconnect opencode --yes --json        # Remove only jl's entries; revokes the key when last tool disconnects
+```
+
+Things to know about `jl connect` and `jl disconnect`:
+
+- Without tool IDs, `jl connect` opens an interactive picker. In scripts or agents, pass tool IDs and `--yes`. `jl connect` has no `--json` flag; check connected tools afterwards with `jl status --json`.
+- With no active subscription, `jl connect --yes` stops unless `--wallet` is passed (to pay from the wallet).
+- `jl disconnect` removes only `jl`'s own entries and leaves user edits untouched. `jl logout` also disconnects connected tools unless `--keep-tools` is passed, so pass `--yes` (or `--keep-tools`) for non-interactive `jl logout` when tools are connected.
+- `jl status --json` includes `tools`, `usage`, and `switch_available` (true when a wallet-connected machine now has a subscription).
+- `jl update` also refreshes connected coding tools' model lists.
+
+### Plan usage and billing (`jl usage`, `jl subscribe`)
+
+```bash
+jl usage --json                            # Active plan, 5-hour/weekly/monthly windows, slots, use_balance
+jl usage use-balance on --json             # Allow wallet fallback once plan limits are reached (or off)
+jl usage manage                            # Open the billing portal (prints URL when headless)
+jl subscribe                               # Open the coding plan page (prints URL when headless)
+```
 
 ## Serverless deployments (`jl deploy`, beta)
 
