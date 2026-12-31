@@ -16,6 +16,7 @@ SecurityGroupsOption = Annotated[
         help="Security group ID for the VM, instead of the region's default group. Repeat for more than one.",
     ),
 ]
+HELP_CONTEXT = {"help_option_names": ["-h", "--help"]}
 
 
 def apply_command_options(*, json_output: bool = False, yes: bool = False) -> None:
