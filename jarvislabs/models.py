@@ -58,13 +58,15 @@ class SSHKey(BaseModel):
     ssh_key: str
     key_name: str
     key_id: str
+    # The number a create request sends; None from a backend without per-instance keys.
+    ssh_id: int | None = None
     user_id: str | None = None
 
 
 class InstanceSSHKey(BaseModel):
     """A key chosen for an instance. ``key_name`` is None once the key is deleted from the account."""
 
-    key_id: str
+    ssh_id: int
     key_name: str | None = None
 
 

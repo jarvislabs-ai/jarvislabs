@@ -258,9 +258,7 @@ def instance_detail(inst, currency: str = "USD") -> None:
     ssh_keys = getattr(inst, "ssh_keys", None)
     if ssh_keys is not None:
         # A key deleted from the account stays installed, so it is still listed.
-        labels = [
-            f"{escape(key.key_name)} ({key.key_id})" if key.key_name else f"{key.key_id} (deleted)" for key in ssh_keys
-        ]
+        labels = [escape(key.key_name) if key.key_name else "(deleted key)" for key in ssh_keys]
         rows.append(("SSH Keys", ", ".join(labels) or "—"))
 
     # VMs are SSH-only, skip the always-empty HTTP Ports row for them
